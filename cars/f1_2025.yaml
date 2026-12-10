@@ -1,0 +1,64 @@
+# Formula 1, 2025 (ground-effect era, 2022-2025 rules, DRS, 120 kW MGU-K).
+#
+# Tags in comments:
+#   [reg]   regulatory value (FIA technical regulations / official team spec)
+#   [est]   engineering estimate, to be calibrated with FastF1 (milestone M3)
+#   [deriv] derived from a regulatory rule plus an estimate
+#
+# Units: SI unless the key name says otherwise.
+
+name: Formula 1 2025
+category: f1
+season: 2025
+
+mass:
+  car_with_driver_kg: 800      # [reg] 2025 minimum, car + driver, without fuel
+  fuel_kg: 10                  # [est] qualifying-like fuel load (race start ~100)
+  cg_height_m: 0.28            # [est]
+  wheelbase_m: 3.60            # [reg] maximum allowed; most cars run close to it
+  track_front_m: 1.60          # [est]
+  track_rear_m: 1.55           # [est]
+  weight_dist_front: 0.45      # [est] regulations fix a minimum front-axle mass
+
+aero:
+  cla_m2: 5.5                  # [est] medium-high downforce (Barcelona-type)
+  cda_m2: 1.35                 # [est]
+  balance_front: 0.42          # [est] fraction of downforce on the front axle
+  air_density_kgm3: 1.20
+  drs:
+    cla_factor: 0.90           # [est] downforce kept with DRS open
+    cda_factor: 0.85           # [est] drag kept with DRS open
+
+suspension:
+  lltd_front: 0.48             # [est] share of lateral load transfer on the front axle
+                               # (roll-stiffness distribution, anti-roll bars)
+
+tyre:                          # Pirelli 18" slicks
+  mu_x: 1.85                   # [est] at fz_ref_n
+  mu_y: 1.90                   # [est] at fz_ref_n
+  fz_ref_n: 2500               # [est] reference load per tyre
+  load_sensitivity: 0.10       # [est] mu drops 10 % per +100 % load
+  mu_min_factor: 0.5           # [est] lower clamp for mu
+  radius_m: 0.36               # [deriv] ~720 mm loaded diameter
+  rolling_resistance: 0.012    # [est]
+
+powertrain:
+  drive: rwd
+  # ICE full-throttle torque. [deriv] Fuel-flow rule (100 kg/h above 10 500 rpm,
+  # 0.009*rpm + 5.5 kg/h below) scaled to an estimated ~630 kW (~850 hp) peak
+  # ICE power, reached at 10 500 rpm and held constant above it.
+  torque_curve:
+    rpm: [4000, 6000, 8000, 10500, 11000, 12000]
+    nm:  [624,  596,  583,  573,   547,   502]
+  rev_limit_rpm: 12000         # [est] practical limit (the rule allows 15 000)
+  # Overall engine:wheel ratios, 8 gears. [est] geometric spread from
+  # ~100 km/h in 1st to ~345 km/h in 8th at 12 000 rpm. Track-dependent.
+  gear_ratios: [16.29, 13.65, 11.43, 9.58, 8.03, 6.72, 5.63, 4.72]
+  driveline_efficiency: 0.92   # [est]
+  shift_time_s: 0.0            # [est] seamless shift, no torque interruption
+  ers:
+    power_kw: 120              # [reg] MGU-K maximum power
+    deploy_mj_per_lap: 4.0     # [reg] ES -> MGU-K per lap (MGU-H -> MGU-K is unlimited)
+
+brakes:
+  max_force_n: 60000           # [est] brake-system limit, above the grip limit

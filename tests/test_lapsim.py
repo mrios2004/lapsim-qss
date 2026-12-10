@@ -1,0 +1,384 @@
+"""Physics and plumbing tests. Run with: py -3.12 -m pytest"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.integrate import solve_ivp
+
+from lapsim import build_track, circle_track, from_curvature, load_car, simulate_lap
+from lapsim.car import G
+from lapsim.qss import _Scalar
+from lapsim.track import DATA_DIR, tum_csv_path
+from lapsim.tyre import mu_at_load
+from lapsim.vehicle import (aero_forces, axle_capacities, axle_loads, build_drive_map, ers_force,
+                            rolling_resistance)
+
+ROOT = Path(__file__).resolve().parent.parent
+CARS = sorted((ROOT / "cars").glob("*.yaml"))
+
+
+@pytest.fixture(scope="module")
+def f1():
+    return load_car(ROOT / "cars" / "f1_2025.yaml")
+
+
+def simple(car, cla=None, cda=None, ks=None, crr=None, balance=None, lltd=None):
+    """Copy of a car with selected parameters overridden (for analytic tests)."""
+    if lltd is not None:
+        car = dc.replace(car, suspension=dc.replace(car.suspension, lltd_front=lltd))
+    aero = dc.replace(car.aero,
+                      cla_m2=car.aero.cla_m2 if cla is None else cla,
+                      cda_m2=car.aero.cda_m2 if cda is None else cda,
+                      balance_front=car.aero.balance_front if balance is None else balance)
+    tyre = dc.replace(car.tyre,
+                      load_sensitivity=car.tyre.load_sensitivity if ks is None else ks,
+                      rolling_resistance=car.tyre.rolling_resistance if crr is None else crr)
+    return dc.replace(car, aero=aero, tyre=tyre)
+
+
+@pytest.mark.parametrize("path", CARS, ids=[p.stem for p in CARS])
+def test_car_files_load(path):
+    car = load_car(path)
+    assert car.m > 500
+    dm = build_drive_map(car)
+    assert dm.v_max_gearing * 3.6 > 200
+    assert np.all(dm.f_ice >= 0)
+
+
+def test_load_sensitivity(f1):
+    t = f1.tyre
+    mus = mu_at_load(t.mu_y, np.array([0.5, 1.0, 2.0, 100.0]) * t.fz_ref_n, t)
+    assert mus[1] == pytest.approx(t.mu_y)
+    assert np.all(np.diff(mus) <= 0)
+    assert mus[-1] == pytest.approx(t.mu_y * t.mu_min_factor)
+
+
+def test_circle_without_aero_matches_mu_g_r(f1):
+    car = simple(f1, cla=0.0, cda=0.0, ks=0.0, crr=0.0)
+    radius = 60.0
+    res = simulate_lap(car, circle_track(radius))
+    v_exact = math.sqrt(car.tyre.mu_y * G * radius)
+    assert np.allclose(res.v, v_exact, rtol=1e-4)
+    assert res.lap_time == pytest.approx(2 * math.pi * radius / v_exact, rel=1e-3)
+
+
+def test_circle_with_aero_matches_closed_form(f1):
+    # No load sensitivity and aero balance = weight distribution, so both axles
+    # saturate together: m v^2 / R = mu (m g + 0.5 rho ClA v^2). No drag.
+    car = simple(f1, cda=0.0, ks=0.0, crr=0.0, balance=f1.mass.weight_dist_front)
+    radius = 100.0
+    res = simulate_lap(car, circle_track(radius))
+    mu, rho, cla, m = car.tyre.mu_y, car.aero.air_density_kgm3, car.aero.cla_m2, car.m
+    v_exact = math.sqrt(mu * G / (1 / radius - mu * rho * cla / (2 * m)))
+    assert v_exact < build_drive_map(car).v_max_gearing
+    assert np.allclose(res.v, v_exact, rtol=1e-4)
+
+
+def test_circle_with_drag_holds_constant_speed(f1):
+    # With drag the rear axle must also push: the corner limit is a bit lower
+    # than the pure-lateral one, and the car holds it with no saw-tooth.
+    car = simple(f1, lltd=0.25)  # soft front: rear-limited, so the drive force matters
+    res = simulate_lap(car, circle_track(100.0))
+    no_drag = simulate_lap(simple(car, cda=0.0, crr=0.0), circle_track(100.0))
+    assert set(res.limiting_axle) == {"rear"}
+    assert np.ptp(res.v) < 1e-6 * res.v.mean()
+    assert res.v.mean() < no_drag.v.mean()
+
+
+def test_lateral_load_transfer_costs_grip_only_with_load_sensitivity(f1):
+    from lapsim.tyre import axle_force_capacity
+    t = f1.tyre
+    even = axle_force_capacity(t.mu_y, 8000.0, t, 0.0)
+    uneven = axle_force_capacity(t.mu_y, 8000.0, t, 2500.0)
+    lifted = axle_force_capacity(t.mu_y, 8000.0, t, 6000.0)  # inner wheel off the ground
+    assert uneven < even and lifted < uneven
+    linear = dc.replace(t, load_sensitivity=0.0)
+    assert axle_force_capacity(linear.mu_y, 8000.0, linear, 2500.0) == pytest.approx(
+        axle_force_capacity(linear.mu_y, 8000.0, linear, 0.0))
+
+
+def test_lltd_moves_the_balance(f1):
+    """More roll stiffness at the front (anti-roll bar) takes grip from the
+    front axle: the car turns from rear-limited to front-limited (understeer)."""
+    track = circle_track(80.0)
+    soft_front = simulate_lap(simple(f1, lltd=0.25), track)
+    stiff_front = simulate_lap(simple(f1, lltd=0.75), track)
+    assert set(soft_front.limiting_axle) == {"rear"}
+    assert set(stiff_front.limiting_axle) == {"front"}
+    # Both extremes are slower than a balanced split somewhere in between.
+    mid = max(simulate_lap(simple(f1, lltd=x), track).v.mean() for x in np.linspace(0.3, 0.7, 9))
+    assert mid > soft_front.v.mean() and mid > stiff_front.v.mean()
+
+
+def test_scalar_physics_matches_vectorised(f1):
+    dm = build_drive_map(f1)
+    sc = _Scalar(f1, dm, ers_on=True)
+    rng = np.random.default_rng(0)
+    for v, ax, drs in zip(rng.uniform(5, 90, 50), rng.uniform(-40, 15, 50), rng.random(50) > 0.5):
+        fzf, fzr = axle_loads(f1, v, ax, drs)
+        assert sc.loads(v, ax, drs) == pytest.approx((float(fzf), float(fzr)))
+        ay = float(rng.uniform(0, 40))
+        cyf, cyr, cxf, cxr = axle_capacities(f1, v, ax, ay, drs)
+        d_f, d_r = sc.k_lat_f * ay, sc.k_lat_r * ay
+        assert sc.cap(sc.muy, sc.loads(v, ax, drs)[0], d_f) == pytest.approx(float(cyf))
+        assert sc.cap(sc.mux, sc.loads(v, ax, drs)[1], d_r) == pytest.approx(float(cxr))
+        assert sc.drag(v, drs) == pytest.approx(float(aero_forces(f1, v, drs)[1]))
+        assert sc.ice_force(v) == pytest.approx(float(dm.ice_force(v)), rel=1e-9)
+        assert sc.ers_force(v) == pytest.approx(float(ers_force(f1, v)))
+
+
+def _corner_then_straight(ds=1.0):
+    kappa = np.r_[np.full(150, 1 / 20.0), np.zeros(1200), np.full(150, 1 / 20.0)]
+    return from_curvature(kappa, ds)
+
+
+def test_speed_never_exceeds_corner_limit(f1):
+    res = simulate_lap(f1, _corner_then_straight())
+    assert np.all(res.v <= res.v_apex + 1e-9)
+    assert np.all(res.v > 0)
+
+
+def test_straight_acceleration_matches_ode(f1):
+    """Forward pass on the straight vs an independent ODE integration built
+    from the vectorised vehicle functions (traction limit + power + drag)."""
+    car = f1
+    track = _corner_then_straight()
+    res = simulate_lap(car, track)
+    dm = build_drive_map(car)
+    i0 = 150  # first point of the straight (corner exit)
+    v0 = res.v[i0]
+
+    def dvds(_s, y):
+        v = max(y[0], 0.1)
+        ax = 0.0
+        for _ in range(3):
+            fzf, fzr = axle_loads(car, v, ax)
+            grip = car.tyre.mu_x * fzr * (1 - car.tyre.load_sensitivity * (fzr / 2 / car.tyre.fz_ref_n - 1))
+            f = min(float(dm.ice_force(v) + ers_force(car, v)), float(grip))
+            ax = (f - float(aero_forces(car, v)[1]) - float(rolling_resistance(car, v))) / car.m
+        return [ax / v]
+
+    s_eval = np.arange(0, 600.0, 1.0)
+    sol = solve_ivp(dvds, (0, s_eval[-1]), [v0], t_eval=s_eval, rtol=1e-8, max_step=0.5)
+    sim = res.extras["v_fwd"][i0:i0 + len(s_eval)]
+    assert np.allclose(sim, sol.y[0], rtol=5e-3)
+
+
+def test_braking_within_grip_limit(f1):
+    res = simulate_lap(f1, _corner_then_straight())
+    braking = res.regime == "brake"
+    assert braking.any()
+    # Deceleration can never exceed (total grip + drag + rolling) / m at mu_ref
+    # with no load sensitivity, i.e. a loose physical upper bound.
+    fzf, fzr = axle_loads(f1, res.v, 0.0)
+    _, drag = aero_forces(f1, res.v)
+    upper = (f1.tyre.mu_x * (fzf + fzr) + drag + rolling_resistance(f1, res.v)) / f1.m
+    assert np.all(-res.ax[braking] <= upper[braking] * 1.05)
+
+
+def test_drs_reduces_lap_time(f1):
+    track = _corner_then_straight()
+    base = simulate_lap(f1, track).lap_time
+    track.set_drs_zones([(0.12, 0.85)])
+    assert simulate_lap(f1, track).lap_time < base
+
+
+def test_f2_slower_than_f1(f1):
+    f2 = load_car(ROOT / "cars" / "f2_2024.yaml")
+    track = _corner_then_straight()
+    assert simulate_lap(f2, track).lap_time > simulate_lap(f1, track).lap_time
+
+
+needs_data = pytest.mark.skipif(not tum_csv_path("Spielberg").exists(),
+                                reason=f"run scripts/fetch_tracks.py (data in {DATA_DIR})")
+
+
+@needs_data
+def test_mincurv_line_stays_on_track_and_is_smoother():
+    centre = build_track("Spielberg", line="centre")
+    mincurv = build_track("Spielberg", line="mincurv")
+    k2 = lambda t: float(np.sum(t.kappa**2 * t.ds))  # noqa: E731
+    assert k2(mincurv) < k2(centre)
+    # Every racing-line point lies within the track edges: signed offset from
+    # the mid-line between the edges is smaller than half the track width.
+    (lx, ly), (rx, ry) = centre.edges["left"], centre.edges["right"]
+    mx, my = (lx + rx) / 2, (ly + ry) / 2
+    nearest = np.argmin(np.hypot(mincurv.x[:, None] - mx[None, :],
+                                 mincurv.y[:, None] - my[None, :]), axis=1)
+    half = np.hypot(lx - rx, ly - ry)[nearest] / 2
+    offset = np.hypot(mincurv.x - mx[nearest], mincurv.y - my[nearest])
+    assert np.all(offset <= half + 0.3)
+
+
+@needs_data
+def test_racing_lines_rank_as_expected(f1):
+    times = {line: simulate_lap(f1, build_track("Spielberg", line=line)).lap_time
+             for line in ("tum", "mincurv", "centre")}
+    assert times["tum"] < times["mincurv"] < times["centre"]
+
+
+def test_alignment_recovers_start_offset(f1):
+    from lapsim.analysis import align_to_reference
+    track = _corner_then_straight()
+    res = simulate_lap(f1, track)
+    # Fake "real" lap: same trace starting 30 % into the lap, 1 % longer.
+    k = int(0.3 * len(res.v))
+    ref_v = np.roll(res.v_kph, -k)
+    ref_s = res.s * 1.01
+    shift, sim_on_ref, grid = align_to_reference(res.s, res.v_kph, track.length, ref_s, ref_v)
+    assert abs(((shift - 0.7) + 0.5) % 1 - 0.5) < 0.01
+    ref_on_grid = np.interp(grid, ref_s / ref_s[-1], ref_v)
+    assert np.sqrt(np.mean((sim_on_ref - ref_on_grid) ** 2)) < 3.0
+
+
+def test_setup_overrides_and_yaml_roundtrip(f1, tmp_path):
+    from lapsim.setup import GEAR_SCALE, apply_setup, car_to_yaml, current_setup, setup_changes
+    setup = current_setup(f1)
+    assert setup_changes(f1, setup) == []
+    setup.update({"aero.cla_m2": 5.0, "aero.drs.cda_factor": 0.8, GEAR_SCALE: 1.05,
+                  "mass.fuel_kg": 50.0})
+    car = apply_setup(f1, setup)
+    assert car.aero.cla_m2 == 5.0 and car.aero.drs.cda_factor == 0.8
+    assert car.m == pytest.approx(f1.m + 40.0)
+    assert car.powertrain.gear_ratios[0] == pytest.approx(f1.powertrain.gear_ratios[0] * 1.05)
+    assert f1.aero.cla_m2 != 5.0  # baseline untouched
+    assert {p.path for p, _, _ in setup_changes(f1, setup)} == {
+        "aero.cla_m2", "aero.drs.cda_factor", GEAR_SCALE, "mass.fuel_kg"}
+    path = tmp_path / "car.yaml"
+    path.write_text(car_to_yaml(car, "round trip"), encoding="utf-8")
+    again = load_car(path)
+    track = _corner_then_straight()
+    assert simulate_lap(again, track).lap_time == pytest.approx(simulate_lap(car, track).lap_time,
+                                                                rel=1e-6)
+    with pytest.raises(ValueError):
+        apply_setup(f1, {"aero.balance_front": 1.5})
+
+
+def test_corner_deltas_add_up_to_lap_delta(f1):
+    from lapsim.analysis import compare_corners
+    from lapsim.setup import apply_setup
+    track = from_curvature(np.r_[np.full(120, 1 / 25.0), np.zeros(600), np.full(200, 1 / 120.0),
+                                 np.zeros(500), np.full(100, -1 / 40.0), np.zeros(400)], 1.0)
+    base = simulate_lap(f1, track)
+    new = simulate_lap(apply_setup(f1, {"aero.cla_m2": 4.5}), track)
+    rows = compare_corners(base, new, track.kappa)
+    assert len(rows) >= 2
+    assert sum(r["dt_s"] for r in rows) == pytest.approx(new.lap_time - base.lap_time, abs=5e-3)
+
+
+def test_app_runs_headless():
+    pytest.importorskip("streamlit")
+    if not tum_csv_path("Silverstone").exists():
+        pytest.skip("Silverstone data not downloaded")
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    slider = next(s for s in at.slider if s.label.startswith("Downforce"))
+    slider.set_value(5.0).run()
+    assert not at.exception
+    assert at.metric[0].delta.startswith("+")
+
+
+# ------------------------------------------------------------------ aero map mode
+
+MAP_FILE = ROOT / "cars" / "aero_maps" / "synthetic_ground_effect.yaml"
+
+
+@pytest.fixture(scope="module")
+def f2():
+    return load_car(ROOT / "cars" / "f2_2024.yaml")
+
+
+def test_aero_map_wings_at_reference_change_nothing():
+    from lapsim.aeromap import load_aero_map
+    m = load_aero_map(MAP_FILE)
+    base = m.coeffs(20.0, 40.0)
+    ref = m.coeffs(20.0, 40.0, m.front_wing.reference_deg, m.rear_wing.reference_deg)
+    for a, b in zip(base[:3], ref[:3]):
+        assert float(a[0]) == pytest.approx(float(b[0]), abs=1e-9)
+    more_rear = m.coeffs(20.0, 40.0, m.front_wing.reference_deg, m.rear_wing.reference_deg + 4)
+    assert more_rear[1][0] > ref[1][0] and more_rear[2][0] > ref[2][0]  # more CzR, more drag
+    _, _, _, inside = m.coeffs([2.0, 20.0], [40.0, 40.0])
+    assert inside.tolist() == [False, True]
+
+
+def test_ride_height_ramp_is_a_fixed_point(f2):
+    ramp = f2.aero.ramp
+    s = f2.suspension
+    assert ramp.frh_mm[0] == pytest.approx(s.ride_height_front_mm)
+    assert ramp.rrh_mm[0] == pytest.approx(s.ride_height_rear_mm)
+    inside = ramp.inside_map
+    assert np.all(np.diff(ramp.frh_mm[inside]) <= 1e-9)  # the car only goes down
+    # Residual of the ride-height equations at the converged point.
+    i = 60
+    q = 0.5 * f2.aero.air_density_kgm3 * ramp.v[i] ** 2
+    c_f = 1 / (2 * s.wheel_rate_front_n_mm) + 1 / (2 * s.tyre_rate_n_mm)
+    c_r = 1 / (2 * s.wheel_rate_rear_n_mm) + 1 / (2 * s.tyre_rate_n_mm)
+    assert ramp.frh_mm[i] == pytest.approx(s.ride_height_front_mm - q * ramp.czf[i] * c_f, abs=0.02)
+    assert ramp.rrh_mm[i] == pytest.approx(s.ride_height_rear_mm - q * ramp.czr[i] * c_r, abs=0.02)
+    # The balance is read from the map, not fixed: it moves with speed.
+    assert np.ptp(ramp.balance_front[: 80]) > 0.01
+
+
+def test_garage_setup_changes_the_ramp(f2):
+    from lapsim.setup import apply_setup
+    soft = apply_setup(f2, {"suspension.wheel_rate_front_n_mm": 300.0})
+    assert soft.aero.ramp.frh_mm[60] < f2.aero.ramp.frh_mm[60]
+    wing = apply_setup(f2, {"aero.rear_wing_deg": f2.aero.rear_wing_deg + 3})
+    assert wing.aero.ramp.balance_front[60] < f2.aero.ramp.balance_front[60]
+    low = apply_setup(f2, {"suspension.ride_height_front_mm": 12.0,
+                           "suspension.wheel_rate_front_n_mm": 250.0})
+    assert low.aero.ramp.first_speed_outside() < f2.aero.ramp.first_speed_outside()
+    track = _corner_then_straight()
+    assert simulate_lap(wing, track).lap_time != simulate_lap(f2, track).lap_time
+
+
+def test_private_car_with_relative_map_path(tmp_path):
+    import shutil
+    shutil.copy(MAP_FILE, tmp_path / "my_map.yaml")
+    text = (ROOT / "cars" / "f2_2024.yaml").read_text(encoding="utf-8")
+    text = text.replace("map_file: aero_maps/synthetic_ground_effect.yaml", "map_file: my_map.yaml")
+    (tmp_path / "car.yaml").write_text(text, encoding="utf-8")
+    car = load_car(tmp_path / "car.yaml")
+    assert car.aero.map.source_file.endswith("my_map.yaml")
+
+
+def test_aero_map_missing_points_are_filled(tmp_path):
+    from lapsim.aeromap import load_aero_map
+    doc = {"name": "tiny", "frh_mm": [10, 20], "rrh_mm": [20, 40],
+           "czf": [[1.0, None], [1.2, 1.3]], "czr": [[2.0, 2.1], [2.2, 2.3]],
+           "cx": [[1.0, 1.0], [1.0, 1.0]]}
+    import yaml as _yaml
+    (tmp_path / "m.yaml").write_text(_yaml.safe_dump(doc), encoding="utf-8")
+    m = load_aero_map(tmp_path / "m.yaml")
+    assert np.isfinite(m.czf).all()
+
+
+def test_scalar_matches_vectorised_in_map_mode(f2):
+    from lapsim.vehicle import aero_coeffs
+    sc = _Scalar(f2, build_drive_map(f2), ers_on=False)
+    for v in (0.0, 13.3, 47.9, 80.2):
+        for drs in (False, True):
+            vec = [float(x) for x in aero_coeffs(f2, v, drs)]
+            assert sc.coeffs(v, drs) == pytest.approx(vec, rel=1e-9)
+
+
+def test_app_runs_with_map_car():
+    pytest.importorskip("streamlit")
+    if not tum_csv_path("Silverstone").exists():
+        pytest.skip("Silverstone data not downloaded")
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    at.sidebar.selectbox[0].set_value("Formula 2 2024 (Dallara F2 2024)").run()
+    assert not at.exception
+    labels = [s.label for s in at.slider]
+    assert any(lab.startswith("Rear wing angle") for lab in labels)
+    assert not any(lab.startswith("Downforce ClA") for lab in labels)
+    next(s for s in at.slider if s.label.startswith("Rear wing angle")).set_value(31.0).run()
+    assert not at.exception
+    assert at.metric[0].delta not in (None, "")

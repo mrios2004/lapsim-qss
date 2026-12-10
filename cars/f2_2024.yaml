@@ -1,0 +1,74 @@
+# FIA Formula 2, Dallara F2 2024 (used 2024-2026). Combustion only, DRS.
+#
+# Tags in comments:
+#   [spec]  published FIA / Dallara specification
+#   [est]   engineering estimate. F2 has no public telemetry: these values are
+#           calibrated against lap times, sector times and speed traps only, so
+#           they are less certain than the F1 ones.
+#   [check] conflicting public sources, verify against the F2 technical rules
+
+name: Formula 2 2024 (Dallara F2 2024)
+category: f2
+season: 2024
+
+mass:
+  car_with_driver_kg: 795      # [check] 795 kg is quoted "including driver and fuel";
+                               # other sources give 755 kg. Treated as no-fuel here.
+  fuel_kg: 10                  # [est] qualifying-like fuel load (125 l cell)
+  cg_height_m: 0.30            # [est]
+  wheelbase_m: 3.135           # [spec]
+  track_front_m: 1.60          # [est] overall width is 1.900 m [spec]
+  track_rear_m: 1.55           # [est]
+  weight_dist_front: 0.44      # [est]
+
+aero:
+  # Aero map mode: downforce, drag and balance come from an aero map at the
+  # ride heights the car reaches at each speed (springs + tyres, fixed point).
+  # The public map is SYNTHETIC (scripts/make_synthetic_aeromap.py): realistic
+  # shape, F2-like magnitudes, not measured data. To use a real map, put it and
+  # a copy of this file in cars/private/ (ignored by git) and point map_file to it.
+  model: map
+  map_file: aero_maps/synthetic_ground_effect.yaml
+  front_wing_deg: 26.0         # [est] setup; map reference is 26 deg
+  rear_wing_deg: 28.0          # [est] setup; map reference is 28 deg
+  air_density_kgm3: 1.20
+  drs:
+    cla_factor: 0.88           # [est] large top flap
+    cda_factor: 0.80           # [est]
+
+suspension:
+  lltd_front: 0.55             # [est] share of lateral load transfer on the front axle
+  ride_height_front_mm: 24.0   # [est] static, at the reference points of the map
+  ride_height_rear_mm: 50.0    # [est]
+  wheel_rate_front_n_mm: 650   # [est] per corner, at the wheel
+  wheel_rate_rear_n_mm: 320    # [est]
+  tyre_rate_n_mm: 380          # [est] vertical stiffness of one tyre
+
+tyre:                          # Pirelli 18" slicks
+  mu_x: 1.70                   # [est]
+  mu_y: 1.75                   # [est]
+  fz_ref_n: 2500               # [est]
+  load_sensitivity: 0.10       # [est]
+  mu_min_factor: 0.5           # [est]
+  radius_m: 0.36               # [est]
+  rolling_resistance: 0.012    # [est]
+
+powertrain:
+  drive: rwd
+  # Mecachrome V634T 3.4 l single turbo. [spec] 620 hp (462 kW) @ 8750 rpm,
+  # 570 Nm @ 6000 rpm. Other points [est], shaped to match those two.
+  torque_curve:
+    rpm: [4000, 5000, 6000, 7000, 8000, 8750, 9000]
+    nm:  [430,  520,  570,  560,  535,  504,  480]
+  rev_limit_rpm: 9000          # [est]
+  # Hewland 6-speed sequential [spec]. Overall ratios [est]: ~110 km/h in 1st,
+  # ~330 km/h in 6th at 9000 rpm.
+  gear_ratios: [11.10, 8.91, 7.16, 5.74, 4.61, 3.70]
+  driveline_efficiency: 0.92   # [est]
+  shift_time_s: 0.05           # [est] not used by the QSS solver yet
+  ers:
+    power_kw: 0
+    deploy_mj_per_lap: 0
+
+brakes:
+  max_force_n: 45000           # [est] Brembo calipers, carbon discs

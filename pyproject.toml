@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lapsim-qss"
+version = "0.1.0"
+description = "Quasi-steady-state lap time simulator for single-seaters (F1, F2), configurable per category"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pyyaml>=6.0",
+    "matplotlib>=3.8",
+    "osqp>=0.6.3",
+]
+
+[project.optional-dependencies]
+fastf1 = ["fastf1>=3.4"]
+app = ["streamlit>=1.50", "plotly>=5.20", "pandas>=2.0"]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["lapsim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

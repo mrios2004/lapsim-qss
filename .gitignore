@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Downloaded / generated data
+data/tum/
+cache/
+outputs/
+
+# Private car files and aero maps (e.g. manufacturer data)
+cars/private/*
+!cars/private/README.txt
