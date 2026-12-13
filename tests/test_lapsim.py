@@ -382,3 +382,85 @@ def test_app_runs_with_map_car():
     next(s for s in at.slider if s.label.startswith("Rear wing angle")).set_value(31.0).run()
     assert not at.exception
     assert at.metric[0].delta not in (None, "")
+
+
+# --------------------------------------------------------- M3: grade, ERS, reference
+
+def test_uphill_is_slower_and_helps_braking(f1):
+    track = _corner_then_straight()
+    flat = simulate_lap(f1, track)
+    up = dc.replace(track)
+    up.grade = np.full(len(track.s), 0.05)
+    hill = simulate_lap(f1, up)
+    assert hill.lap_time > flat.lap_time
+    from lapsim.qss import _Scalar
+    sc = _Scalar(f1, build_drive_map(f1), ers_on=True)
+    assert sc.accel(50.0, 0.0, False, 0.05) == pytest.approx(sc.accel(50.0, 0.0, False) - 9.81 * 0.05)
+    assert sc.decel(50.0, 0.0, False, 0.05) == pytest.approx(sc.decel(50.0, 0.0, False) + 9.81 * 0.05,
+                                                     rel=1e-3)
+
+
+def test_curvature_filter_keeps_heading_and_lowers_peaks():
+    kappa = np.r_[np.zeros(300), np.full(20, 1 / 15.0), np.zeros(300)]
+    track = from_curvature(kappa, 1.0)
+    smooth = track.with_curvature_filter(10.0)
+    assert np.sum(smooth.kappa) == pytest.approx(np.sum(track.kappa), rel=1e-9)  # same turn angle
+    assert smooth.kappa.max() < track.kappa.max()
+    again = smooth.with_curvature_filter(0.0)  # filters always start from the raw curvature
+    assert np.allclose(again.kappa, track.kappa)
+
+
+def test_ers_energy_limit(f1):
+    track = from_curvature(np.r_[np.full(150, 1 / 20.0), np.zeros(2500)], 1.0)
+    unlimited = simulate_lap(f1, track, ers_energy_limit=False)
+    car = dc.replace(f1, powertrain=dc.replace(
+        f1.powertrain, ers=dc.replace(f1.powertrain.ers, deploy_mj_per_lap=unlimited.ers_energy_mj / 2)))
+    limited = simulate_lap(car, track)
+    assert limited.ers_energy_mj == pytest.approx(unlimited.ers_energy_mj / 2, rel=0.03)
+    assert limited.lap_time > unlimited.lap_time
+    assert "ers_cut_kph" in limited.extras
+
+
+@needs_data
+def test_fit_transform_recovers_a_rigid_motion():
+    from lapsim.reference import fit_transform
+    track = build_track("Spielberg")
+    rng = np.random.default_rng(1)
+    pts = np.c_[track.x, track.y][::7]
+    a = np.radians(33.0)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    moved = (pts - 120.0) @ rot.T + rng.normal(0, 0.5, pts.shape)  # FastF1-like frame
+    tf = fit_transform(moved, track)
+    assert tf.mean_error_m < 1.0
+    assert np.abs(tf.apply(moved) - pts).mean() < 1.0
+
+
+def _fake_reference(car, track):
+    from lapsim.reference import RefSession, ReferenceOnTrack, RigidTransform
+    res = simulate_lap(car, track)
+    ses = RefSession(folder=Path("fake_00_Nowhere_Q"), year=2025, event="Fake", location="Nowhere",
+                     session="Q", laps=[])
+    n = len(track.s)
+    return ReferenceOnTrack(session=ses, track=track, transform=RigidTransform(np.eye(2), np.zeros(2)),
+                            v_kph=res.v_kph, v_kph_laps=res.v_kph[None, :], throttle=np.full(n, 100.0),
+                            brake=np.zeros(n), drs=np.zeros(n, bool), z_m=np.zeros(n),
+                            grade=np.zeros(n), lap_time_s=res.lap_time, lap_times_s=[res.lap_time])
+
+
+def test_shifted_reference_rolls_the_trace(f1):
+    ref = _fake_reference(f1, _corner_then_straight())
+    moved = ref.shifted(10.0)
+    assert np.allclose(moved.v_kph, np.roll(ref.v_kph, 10))
+    assert moved.shift_m == pytest.approx(10.0)
+
+
+def test_calibration_recovers_known_parameters(f1):
+    from lapsim.calibration import ALL_PARAMS, apply_params, fit
+    kappa = np.r_[np.full(80, 1 / 18.0), np.zeros(500), np.full(250, 1 / 110.0), np.zeros(600),
+                  np.full(120, -1 / 45.0), np.zeros(400)]
+    track = from_curvature(kappa, 2.0)
+    truth = {"cla_m2": 6.4, "mu_y": 2.05}
+    ref = _fake_reference(apply_params(f1, truth), track)
+    res = fit(f1, [ref], [ALL_PARAMS["cla_m2"], ALL_PARAMS["mu_y"]], stride=2)
+    assert res.values["cla_m2"] == pytest.approx(truth["cla_m2"], rel=0.03)
+    assert res.values["mu_y"] == pytest.approx(truth["mu_y"], rel=0.02)

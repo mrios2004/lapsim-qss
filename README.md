@@ -23,11 +23,11 @@ uncertainty, not as exact values.
 | UI | Streamlit setup tool (car, track, setup, comparison vs baseline) | **done** |
 | M2 | Lateral load transfer per wheel (roll-stiffness distribution), load-sensitive tyres per wheel | **done** |
 | Aero map | Aero map mode: ride-height ramp (springs + tyres), wing angles, balance read from the map | **done** |
-| M3 | F1 calibration with FastF1: power and CdA from full-throttle acceleration, mu and ClA from slow vs fast corners | |
+| M3 | F1 calibration against FastF1 laps (4 circuits, leave-one-out validation) | **done** |
 | M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | |
 | M5 | Drag polar, downforce sweep, speed-trap validation, race criteria (top speed, tyre energy) | |
 | M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
-| M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | |
+| M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
 | Later | Pitch under braking/acceleration in the aero map, transient bicycle / four-wheel model, optimal-control lap | |
 
 ## Quick start (Windows, Python 3.12)
@@ -35,7 +35,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 27 tests
+py -3.12 -m pytest                                   # 34 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -86,15 +86,22 @@ py -3.12 scripts/run_lap.py --car cars/f1_2025.yaml --track Silverstone --compar
 which axle limits the corner). It also saves a track map, the speed trace and
 the full profile as CSV in `outputs/`.
 
-Validation against a real lap (needs internet access for FastF1 on the first run):
+### Validation and calibration against real laps (M3)
 
 ```bash
-py -3.12 scripts/validate_fastf1.py --year 2025 --gp Austria --track Spielberg
+py -3.12 scripts/export_reference.py        # FastF1 -> data/reference/ (top-3 laps per session)
+py -3.12 scripts/calibrate.py               # fit + leave-one-out -> cars/f1_2025_calibrated.yaml
+py -3.12 scripts/validate_fastf1.py --year 2025 --gp Austria --track Spielberg --car cars/f1_2025_calibrated.yaml
 ```
 
-The script aligns the simulated lap to the real fastest lap: it finds the
-start offset by cross-correlating the speed traces and rescales the distance.
-It then reports the lap-time delta and the speed RMSE, and saves an overlay plot.
+The first two commands need internet access for FastF1 on their first run.
+The exported data stay local: `data/reference/` is ignored by git.
+
+`export_reference.py` saves the fastest lap of the top three qualifiers in
+each session: telemetry, X/Y/Z positions, sectors, speed traps and weather.
+`calibrate.py` then fits the car to all sessions at once. See
+[M3 below](#calibration-m3) and the full
+[calibration report](docs/calibration_report.md).
 
 ## Model
 
@@ -161,7 +168,56 @@ A lap takes about 0.1 s.
 - The racing line stays inside the track edges.
 - Lap alignment recovers a known start offset.
 
+## Calibration (M3)
+
+**Data.** The fastest laps of the top three qualifiers in four 2025 sessions:
+Red Bull Ring, Silverstone, Spa and Hungaroring.
+
+**How real laps are placed on the simulated track.** The FastF1 X/Y frame is
+aligned to the TUM track with a rigid transform (coarse rotation search plus
+ICP); the mean error is 1.6–2.0 m. Every sample then gets its distance along
+the simulated line from its position, so each real corner lands on the same
+simulated corner. A scaled distance would not guarantee that.
+
+**What each session brings in.** Each session runs with:
+
+- its own air density, from the weather data (1.09 kg/m³ at the Red Bull Ring, 1.17 at Silverstone);
+- the DRS zones the drivers actually used, read from the telemetry;
+- the elevation profile: Z gives the grade, and gravity enters both passes (63 m of climb at the Red Bull Ring, 102 m at Spa).
+
+**What is fitted.** One parameter set for all four circuits, by non-linear
+least squares on the speed traces plus lap time: CdA, ClA, μx, μy and a
+curvature filter length. The ERS is limited to 4 MJ per lap. It deploys from
+each corner exit up to a cut-off speed found by a secant search, which
+reproduces the "clipping" at the end of the straights.
+
+**What the data could not determine.** These limits are part of the result:
+
+- **Power vs drag.** In a free fit they correlate at 0.95: from speed traces, more power with more drag looks the same. Power is therefore fixed at its nominal value and only drag is fitted.
+- **ClA vs lateral grip.** They correlate at about −0.9. The split between mechanical and aerodynamic grip is weakly determined; the total grip at each speed is well determined.
+- **Curvature filter.** The solver takes each corner's speed from the curvature peak. The racing-line peaks are sharper than what a real car "feels": with the raw curvature, matching the real corner speeds would need 5.5–6.6 g in fast corners. The calibrated filter, a Gaussian with σ of about 18 m, brings that to credible values.
+- **Systematic shift.** The real traces fit best when moved 12–16 m along the lap, the same sign and size on every circuit. The real cars brake, apex and accelerate later than the curvature peaks of the TUM line, consistent with late-apex driving. The shift is estimated per session and reported, not hidden.
+
+**Headline numbers.**
+
+- **In the fit:** lap time within ±0.8 % on all four circuits (it was +2.8 to +5.1 % before), and speed RMSE down from 18–22 km/h to 10–13 km/h.
+- **Leave-one-out** (fit on three circuits, predict the fourth): −1.5 % to +2.1 %, RMSE 12–14 km/h.
+
+The calibrated values are *effective*: they make this QSS model match real
+laps and are not measured quantities. ClA = 8.4 m² and μx = 1.15 compensate
+for what the model lacks (transients, the driver, tyre temperature).
+
+Results are in [docs/calibration_report.md](docs/calibration_report.md):
+lap-time errors before/after, speed RMSE by regime (braking, cornering, full
+throttle), parameter uncertainty and correlations, and leave-one-out
+predictions (fit on three circuits, predict the fourth).
+
+![Calibrated F1 vs real laps at the Red Bull Ring](docs/img/calibration_spielberg.png)
+
 ## Current numbers (uncalibrated parameters)
+
+For the calibrated F1 see the calibration report; at Silverstone it gives 1:24.6
+at 1.20 kg/m³ (the 2025 pole was 1:24.892).
 
 These were produced with the estimated parameters in `cars/` and the TUM line,
 with no DRS. The F2 uses the synthetic aero map. Lateral load transfer (M2) made
@@ -203,6 +259,7 @@ are less certain than the F1 ones.
 - The aero map ignores pitch, roll and yaw: ride heights come from downforce only, not from braking dive or cornering roll.
 - F1 ERS is applied at full power whenever it helps. The deployed energy is reported against the 4 MJ energy-store limit; MGU-H → MGU-K energy, which is unlimited, is not modelled.
 - Wear depends on more than energy (temperature, sliding).
+- The calibration uses four qualifying sessions of one season. With more circuits (especially low-downforce ones such as Monza) ClA and grip would separate better.
 
 ## Data and references
 
