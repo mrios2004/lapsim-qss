@@ -41,6 +41,11 @@ _MASS = [
     SetupParam("mass.cg_height_m", "Mass & fuel", "CG height", "mm", 0.20, 0.40, 0.005,
                "Higher CG = more load transfer, longitudinal and lateral.", 1000),
 ]
+_ENV = [
+    SetupParam("aero.air_density_kgm3", "Environment", "Air density", "kg/m³", 0.95, 1.30, 0.005,
+               "Altitude and temperature: ~1.09 at Spielberg (700 m) on a hot day, ~1.17 at "
+               "Silverstone. Scales downforce and drag."),
+]
 _AERO_CONSTANT = [
     SetupParam("aero.cla_m2", "Aero", "Downforce ClA", "m²", 1.0, 8.0, 0.05,
                "Lift coefficient x reference area (downforce level). Drag does not follow "
@@ -97,7 +102,7 @@ _PU = [
 ]
 
 # All parameters any car may expose (for reference / API schema).
-SETUP_PARAMS: list[SetupParam] = (_MASS + _AERO_CONSTANT + _AERO_MAP + _DRS + _SUSPENSION
+SETUP_PARAMS: list[SetupParam] = (_MASS + _ENV + _AERO_CONSTANT + _AERO_MAP + _DRS + _SUSPENSION
                                   + _SPRINGS + _TYRE + _PU)
 
 
@@ -105,8 +110,8 @@ def setup_params(car: Car) -> list[SetupParam]:
     """Parameters that make sense for this car: garage setup (wings, ride
     heights, springs) in aero map mode, ClA/CdA/balance in constant mode."""
     if car.aero.model == "map":
-        return _MASS + _AERO_MAP + _DRS + _SUSPENSION + _SPRINGS + _TYRE + _PU
-    return _MASS + _AERO_CONSTANT + _DRS + _SUSPENSION + _TYRE + _PU
+        return _MASS + _ENV + _AERO_MAP + _DRS + _SUSPENSION + _SPRINGS + _TYRE + _PU
+    return _MASS + _ENV + _AERO_CONSTANT + _DRS + _SUSPENSION + _TYRE + _PU
 
 
 def _get(obj: Any, path: str) -> Any:
@@ -186,6 +191,8 @@ def car_to_dict(car: Car) -> dict:
                     "deploy_mj_per_lap": r(pt.ers.deploy_mj_per_lap, 3)},
         },
         "brakes": {"max_force_n": r(car.brakes.max_force_n, 1)},
+        **({"solver": {"curvature_sigma_m": r(car.curvature_sigma_m, 2)}}
+           if car.curvature_sigma_m > 0 else {}),
     }
 
 

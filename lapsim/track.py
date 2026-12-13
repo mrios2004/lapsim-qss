@@ -25,7 +25,7 @@ against recent FastF1 data.
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +47,9 @@ class Track:
     kappa: np.ndarray  # signed curvature [1/m], positive = left turn
     ds: np.ndarray = None  # segment length from point i to i+1 (wraps at the end)
     drs: np.ndarray = None  # bool mask per point
+    grade: np.ndarray = None  # dz/ds along the driving direction (+ = uphill)
+    kappa_raw: np.ndarray = field(default=None, repr=False)  # before curvature filtering
+    curvature_sigma_m: float = 0.0
     line: str = "custom"
     edges: dict | None = field(default=None, repr=False)  # {"left": (x, y), "right": (x, y)}
 
@@ -57,6 +60,25 @@ class Track:
             self.ds = np.hypot(dx, dy)
         if self.drs is None:
             self.drs = np.zeros(len(self.s), dtype=bool)
+        if self.grade is None:
+            self.grade = np.zeros(len(self.s))
+        if self.kappa_raw is None:
+            self.kappa_raw = np.asarray(self.kappa, dtype=float).copy()
+
+    def with_curvature_filter(self, sigma_m: float) -> "Track":
+        """Copy with the curvature smoothed by a circular Gaussian of standard
+        deviation sigma_m along the lap (applied to the unfiltered curvature).
+
+        Why: the solver sets the corner speed from the curvature peak, but a car
+        cannot follow a curvature spike much shorter than itself, and racing-line
+        curvature peaks are sharpened by the line optimisation and resampling.
+        The filter length is part of the track model and is calibrated (M3)."""
+        new = replace(self)
+        new.kappa = smooth_circular(self.kappa_raw, float(np.mean(self.ds)), sigma_m)
+        new.curvature_sigma_m = float(sigma_m)
+        new.drs = self.drs.copy()
+        new.grade = self.grade.copy()
+        return new
 
     @property
     def length(self) -> float:
@@ -119,6 +141,15 @@ def resample_closed(x, y, ds: float, smoothing_sigma: float = 0.0,
         s_orig = np.r_[0, np.cumsum(seg)][:-1] * length / seg.sum()
         extra_new = [np.interp(s_new, s_orig, e, period=length) for e in extra]
     return np.asarray(xn), np.asarray(yn), extra_new
+
+
+def smooth_circular(values: np.ndarray, ds: float, sigma_m: float) -> np.ndarray:
+    """Gaussian smoothing of a periodic signal sampled every ds metres."""
+    values = np.asarray(values, dtype=float)
+    if sigma_m <= 0:
+        return values.copy()
+    from scipy.ndimage import gaussian_filter1d
+    return gaussian_filter1d(values, sigma=sigma_m / ds, mode="wrap")
 
 
 def normals(x, y):
@@ -185,7 +216,7 @@ def min_curvature_line(x, y, w_right, w_left, half_width: float, iterations: int
 def build_track(name: str, line: str = "tum", ds: float = 2.0,
                 data_dir: str | Path = DATA_DIR, car_width_m: float = 2.0,
                 margin_m: float = 0.5, centre_smoothing: float = 0.25,
-                line_smoothing: float = 0.1) -> Track:
+                line_smoothing: float = 0.1, curvature_sigma_m: float = 0.0) -> Track:
     """Build a Track from the TUM database.
 
     centre_smoothing / line_smoothing: expected RMS position noise [m] used by
@@ -223,7 +254,8 @@ def build_track(name: str, line: str = "tum", ds: float = 2.0,
     kappa = curvature_closed(x, y, line_smoothing)
     seg = np.hypot(np.diff(np.r_[x, x[0]]), np.diff(np.r_[y, y[0]]))
     s = np.r_[0, np.cumsum(seg)[:-1]]
-    return Track(name=name, s=s, x=x, y=y, kappa=kappa, ds=seg, line=line, edges=edges)
+    track = Track(name=name, s=s, x=x, y=y, kappa=kappa, ds=seg, line=line, edges=edges)
+    return track.with_curvature_filter(curvature_sigma_m) if curvature_sigma_m > 0 else track
 
 
 # ------------------------------------------------------------- test tracks

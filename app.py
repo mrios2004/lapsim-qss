@@ -178,11 +178,14 @@ c2.metric("Baseline", format_lap_time(base.lap_time))
 c3.metric("Top speed", f"{new.v_kph.max():.1f} km/h",
           delta=f"{new.v_kph.max() - base.v_kph.max():+.1f}" if changes else None)
 if has_ers and ers_on:
+    cut = new.extras.get("ers_cut_kph")
     c4.metric("ERS energy", f"{new.ers_energy_mj:.2f} MJ",
-              delta=f"over the {new.ers_budget_mj:g} MJ limit" if new.ers_over_budget else None,
+              delta=f"deploys up to {cut:.0f} km/h" if cut else "no clipping needed",
               delta_color="off",
-              help="Energy deployed through the MGU-K. In 2022-2025 F1 the energy store gives "
-                   "4 MJ per lap; MGU-H energy on top of that is not modelled yet.")
+              help=f"Energy deployed through the MGU-K, limited to {new.ers_budget_mj:g} MJ per lap. "
+                   "It deploys from each corner exit up to a cut-off speed chosen to use exactly "
+                   "the budget (clipping at the end of the straights). MGU-H energy is not "
+                   "modelled.")
 else:
     c4.metric("Min speed", f"{new.v_kph.min():.1f} km/h")
 

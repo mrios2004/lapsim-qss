@@ -125,6 +125,7 @@ class Car:
     powertrain: Powertrain
     brakes: Brakes
     suspension: Suspension = field(default_factory=Suspension)
+    curvature_sigma_m: float = 0.0  # solver setting: track curvature filter (see Track)
     source_file: str = ""
 
     @property
@@ -207,7 +208,9 @@ def load_car(path: str | Path) -> Car:
         category=str(raw.get("category", path.stem)),
         season=raw.get("season"),
         mass=mass, aero=aero, tyre=tyre, powertrain=powertrain, brakes=brakes,
-        suspension=suspension, source_file=str(path),
+        suspension=suspension,
+        curvature_sigma_m=float((raw.get("solver") or {}).get("curvature_sigma_m", 0.0)),
+        source_file=str(path),
     )
     return finalize_car(car)
 
