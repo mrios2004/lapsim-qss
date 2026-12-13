@@ -47,7 +47,7 @@ _ENV = [
                "Silverstone. Scales downforce and drag."),
 ]
 _AERO_CONSTANT = [
-    SetupParam("aero.cla_m2", "Aero", "Downforce ClA", "m²", 1.0, 8.0, 0.05,
+    SetupParam("aero.cla_m2", "Aero", "Downforce ClA", "m²", 1.0, 11.0, 0.05,
                "Lift coefficient x reference area (downforce level). Drag does not follow "
                "automatically yet (drag polar comes in M5): change CdA as well."),
     SetupParam("aero.cda_m2", "Aero", "Drag CdA", "m²", 0.5, 2.0, 0.01,

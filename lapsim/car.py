@@ -82,6 +82,12 @@ class Tyre:
     mu_min_factor: float  # lower clamp for mu, as a fraction of mu at fz_ref
     radius_m: float
     rolling_resistance: float
+    # Slip model (simplified Magic Formula, used by the tyre-energy proxy, M4):
+    # F = D sin(C atan(B s)), D = mu(Fz) Fz, B set so the peak is at the given slip.
+    peak_slip_angle_deg: float = 6.0
+    peak_slip_ratio: float = 0.10
+    shape_y: float = 1.30  # Magic Formula C, lateral
+    shape_x: float = 1.60  # Magic Formula C, longitudinal
 
 
 @dataclass(frozen=True)
@@ -176,7 +182,9 @@ def load_car(path: str | Path) -> Car:
     t = raw["tyre"]
     tyre = Tyre(**{k: float(_require(t, k, "tyre")) for k in (
         "mu_x", "mu_y", "fz_ref_n", "load_sensitivity", "mu_min_factor",
-        "radius_m", "rolling_resistance")})
+        "radius_m", "rolling_resistance")},
+        **{k: float(t[k]) for k in ("peak_slip_angle_deg", "peak_slip_ratio", "shape_y", "shape_x")
+           if k in t})
 
     p = raw["powertrain"]
     tc = _require(p, "torque_curve", "powertrain")
@@ -251,6 +259,8 @@ def _validate(car: Car) -> None:
         "powertrain.driveline_efficiency in (0, 1]": 0 < car.powertrain.driveline_efficiency <= 1,
         "mass.cg_height_m > 0": car.mass.cg_height_m > 0,
         "suspension.lltd_front in [0, 1]": 0 <= car.suspension.lltd_front <= 1,
+        "tyre slip peaks > 0": car.tyre.peak_slip_angle_deg > 0 and car.tyre.peak_slip_ratio > 0,
+        "tyre shape factors in (1, 2)": 1 < car.tyre.shape_y < 2 and 1 < car.tyre.shape_x < 2,
         "wheel/tyre rates > 0": all(
             v is None or v > 0 for v in (car.suspension.wheel_rate_front_n_mm,
                                          car.suspension.wheel_rate_rear_n_mm,

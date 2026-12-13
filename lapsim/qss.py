@@ -279,7 +279,8 @@ def _backward_pass(sc: _Scalar, v_lim, kappa, drs, ds, grade):
 
 
 def simulate_lap(car: Car, track: Track, ers: bool = True, use_drs: bool = True,
-                 ers_energy_limit: bool = True) -> LapResult:
+                 ers_energy_limit: bool = True, speed_cap: np.ndarray | None = None,
+                 ers_cut_kph: float | None = None) -> LapResult:
     """Simulate one closed lap.
 
     If the car file sets solver.curvature_sigma_m (calibrated together with the
@@ -290,24 +291,32 @@ def simulate_lap(car: Car, track: Track, ers: bool = True, use_drs: bool = True,
     ``powertrain.ers.deploy_mj_per_lap`` ("clipping" at the end of the
     straights). Deploying where the car is slowest gives the most time per
     joule, so this is a reasonable qualifying strategy. The cut-off is found
-    from an unlimited lap and applied in a second run."""
+    from an unlimited lap and applied in a second run. ``ers_cut_kph`` fixes it
+    instead (used to compare laps without re-optimising the ERS).
+
+    ``speed_cap`` (m/s per track point, inf = no cap) lowers the speed limit,
+    e.g. to model the driver lifting in one corner (lapsim.tyre_energy)."""
     sigma = car.curvature_sigma_m
     if sigma > 0 and abs(track.curvature_sigma_m - sigma) > 1e-9:
         track = track.with_curvature_filter(sigma)
-    res = _simulate(car, track, ers, use_drs, math.inf)
+    if ers and ers_cut_kph is not None:
+        res = _simulate(car, track, ers, use_drs, ers_cut_kph / 3.6, speed_cap)
+        res.extras["ers_cut_kph"] = ers_cut_kph
+        return res
+    res = _simulate(car, track, ers, use_drs, math.inf, speed_cap)
     budget = car.powertrain.ers.deploy_mj_per_lap
     if ers and ers_energy_limit and budget > 0 and res.ers_energy_mj > budget:
         # First guess from the unlimited lap, then secant steps on the cut speed.
         c0, e0 = res.v.max() + 1.0, res.ers_energy_mj
         c1 = _ers_cut_speed(res, budget)
-        res = _simulate(car, track, ers, use_drs, c1)
+        res = _simulate(car, track, ers, use_drs, c1, speed_cap)
         for _ in range(4):
             e1 = res.ers_energy_mj
             if abs(e1 - budget) <= 0.02 * budget or abs(e1 - e0) < 1e-9:
                 break
             c2 = float(np.clip(c1 + (budget - e1) * (c1 - c0) / (e1 - e0), 1.0, c0))
             c0, e0, c1 = c1, e1, c2
-            res = _simulate(car, track, ers, use_drs, c1)
+            res = _simulate(car, track, ers, use_drs, c1, speed_cap)
         res.extras["ers_cut_kph"] = c1 * 3.6
     return res
 
@@ -322,7 +331,8 @@ def _ers_cut_speed(res: "LapResult", budget_mj: float) -> float:
     return float(res.v[order][min(k, len(order) - 1)])
 
 
-def _simulate(car: Car, track: Track, ers: bool, use_drs: bool, ers_cut: float) -> LapResult:
+def _simulate(car: Car, track: Track, ers: bool, use_drs: bool, ers_cut: float,
+              speed_cap: np.ndarray | None = None) -> LapResult:
     dm = build_drive_map(car)
     sc = _Scalar(car, dm, ers_on=ers, ers_cut=ers_cut)
     kappa = np.asarray(track.kappa, dtype=float)
@@ -334,6 +344,8 @@ def _simulate(car: Car, track: Track, ers: bool, use_drs: bool, ers_cut: float) 
 
     v_cap = dm.v_max_gearing
     v_lim, axle = apex_speed_limit(car, kappa, drs, v_cap, grade=np.asarray(grade))
+    if speed_cap is not None:
+        v_lim = np.minimum(v_lim, np.asarray(speed_cap, dtype=float))
     v_fwd, ers_state = _forward_pass(sc, v_lim, kappa_l, drs_l, ds_l, grade)
     v_bwd = _backward_pass(sc, v_lim, kappa_l, drs_l, ds_l, grade)
     v = np.minimum(np.minimum(v_fwd, v_bwd), v_lim)
@@ -372,5 +384,6 @@ def _simulate(car: Car, track: Track, ers: bool, use_drs: bool, ers_cut: float) 
         t=t, lap_time=lap_time, gear=dm.best_gear(v), v_apex=v_lim,
         limiting_axle=limiting, regime=regime, ers_energy_mj=ers_mj,
         ers_budget_mj=car.powertrain.ers.deploy_mj_per_lap,
-        extras={"v_fwd": v_fwd, "v_bwd": v_bwd, "v_cap": v_cap, "ers_energy_segments": e_seg},
+        extras={"v_fwd": v_fwd, "v_bwd": v_bwd, "v_cap": v_cap, "ers_energy_segments": e_seg,
+                "grade": np.asarray(grade), "drs": drs, "ds": ds, "kappa": kappa},
     )

@@ -21,6 +21,7 @@ from lapsim import build_track, load_car, simulate_lap
 from lapsim.analysis import compare_corners, delta_time
 from lapsim.datasets import TRACKS, fetch_track, is_downloaded
 from lapsim.plots import format_lap_time
+from lapsim.tyre_energy import WHEELS, energy_by_corner, lift_sensitivity, tyre_energy
 from lapsim.setup import apply_setup, car_to_yaml, current_setup, setup_changes, setup_params
 
 ROOT = Path(__file__).resolve().parent
@@ -32,6 +33,15 @@ st.set_page_config(page_title="lapsim-qss", page_icon="🏁", layout="wide")
 
 
 # ----------------------------------------------------------------- cached data
+
+@st.cache_data(show_spinner="Re-simulating the lap with a lift in each corner...")
+def lift_table(car_path: str, setup_items: tuple, track_name: str, line: str, zones: tuple,
+               ers_on: bool, dv: float):
+    car = apply_setup(get_car(car_path), dict(setup_items))
+    trk = get_track(track_name, line)
+    trk.set_drs_zones(list(zones))
+    rows, _ = lift_sensitivity(car, trk, dv_kph=dv, ers=ers_on)
+    return rows
 
 @st.cache_data(show_spinner=False)
 def get_car(path: str):
@@ -161,7 +171,9 @@ if is_map:
     aero_note = (" · aero map: " + base_car.aero.map.name
                  + (" (synthetic)" if base_car.aero.map.synthetic and "ynthetic" not in base_car.aero.map.name else ""))
 st.caption(f"{LINES[line_label]} line, {track.length:.0f} m · "
-           f"{len(zones)} DRS zone(s) · QSS model, parameters uncalibrated{aero_note}")
+           f"{len(zones)} DRS zone(s) · QSS model, "
+           f"{'calibrated against FastF1 laps (M3)' if 'calibrated' in car_path.stem else 'parameters uncalibrated'}"
+           f"{aero_note}")
 if is_map:
     v_out = new_car.aero.ramp.first_speed_outside()
     if v_out is not None and v_out < new.v.max():
@@ -198,8 +210,8 @@ else:
 
 # ------------------------------------------------------------------------ tabs
 
-tab_trace, tab_map, tab_corners, tab_aero, tab_file = st.tabs(
-    ["Speed trace", "Track map", "Corners", "Aero vs speed", "Setup file"])
+tab_trace, tab_map, tab_corners, tab_tyre, tab_aero, tab_file = st.tabs(
+    ["Speed trace", "Track map", "Corners", "Tyre energy", "Aero vs speed", "Setup file"])
 
 with tab_trace:
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04,
@@ -268,6 +280,109 @@ with tab_corners:
                    "axle that saturates first at the corner speed limit (baseline).")
     else:
         st.write("No corners detected.")
+
+with tab_tyre:
+    e_base = tyre_energy(base_car, base)
+    e_new = tyre_energy(new_car, new)
+    st.markdown("Sliding-energy proxy: energy the tyres dissipate by sliding, from the "
+                "forces of the simulated lap and the slip a simplified Magic Formula needs "
+                "to produce them. Use it to compare corners and setups, not as an absolute "
+                "wear figure.")
+    cols = st.columns(5)
+    wb, wn = e_base.per_wheel_kj, e_new.per_wheel_kj
+    for col, w in zip(cols, WHEELS):
+        col.metric(f"{w} [kJ/lap]", f"{wn[w]:.0f}",
+                   delta=f"{wn[w] - wb[w]:+.0f}" if changes else None, delta_color="inverse")
+    cols[4].metric("Total [kJ/lap]", f"{e_new.total_kj:.0f}",
+                   delta=f"{e_new.total_kj - e_base.total_kj:+.0f}" if changes else None,
+                   delta_color="inverse")
+
+    left, right = st.columns([1.1, 1])
+    with left:
+        which = st.radio("Map colour", ["Total", "Front axle", "Rear axle"], horizontal=True,
+                         key="tyre_map_axle")
+        vals = {"Total": e_new.total_per_m, "Front axle": e_new.front_per_m,
+                "Rear axle": e_new.rear_per_m}[which]
+        fe = go.Figure()
+        if track.edges:
+            for ex, ey in track.edges.values():
+                fe.add_trace(go.Scatter(x=np.r_[ex, ex[0]], y=np.r_[ey, ey[0]], mode="lines",
+                                        line=dict(color="#c9cdd3", width=1), hoverinfo="skip",
+                                        showlegend=False))
+        fe.add_trace(go.Scatter(
+            x=track.x, y=track.y, mode="markers", showlegend=False,
+            marker=dict(size=4, color=vals, colorscale="Inferno", cmin=0,
+                        cmax=float(np.percentile(vals, 98)), colorbar=dict(title="J/m")),
+            customdata=np.c_[track.s, vals, new.v_kph, 100 * e_new.utilisation[0],
+                             100 * e_new.utilisation[1]],
+            hovertemplate=("s = %{customdata[0]:.0f} m<br>%{customdata[1]:.0f} J/m<br>"
+                           "%{customdata[2]:.0f} km/h<br>grip used F %{customdata[3]:.0f} %"
+                           " / R %{customdata[4]:.0f} %<extra></extra>")))
+        fe.update_yaxes(scaleanchor="x", scaleratio=1, visible=False)
+        fe.update_xaxes(visible=False)
+        fe.update_layout(height=480, margin=dict(t=10, b=10, l=10, r=10))
+        st.plotly_chart(fe, width="stretch")
+    with right:
+        by_corner = energy_by_corner(new, e_new)
+        if by_corner:
+            names = [r["corner"] for r in by_corner]
+            fb = go.Figure()
+            fb.add_trace(go.Bar(x=names, y=[r["front_kj"] for r in by_corner], name="Front",
+                                marker_color="#4c6ef5"))
+            fb.add_trace(go.Bar(x=names, y=[r["rear_kj"] for r in by_corner], name="Rear",
+                                marker_color="#e8590c"))
+            fb.update_layout(barmode="stack", height=480, margin=dict(t=30, b=40),
+                             yaxis_title="kJ per corner (braking + corner + exit)",
+                             title="Tyre energy by corner", legend=dict(orientation="h", y=-0.15))
+            st.plotly_chart(fb, width="stretch")
+
+    st.subheader("Where should the driver lift?")
+    c1, c2 = st.columns([1, 1])
+    dv = c1.slider("Lift: corner taken this much slower [km/h]", 2, 15, 5, 1, key="lift_dv")
+    axle_focus = c2.radio("Rank by energy saved on", ["Both axles", "Front axle", "Rear axle"],
+                          horizontal=True, key="lift_axle")
+    st.caption("Each corner is re-simulated on its own with the whole arc dv slower than the "
+               "current setup's lap; braking and exit adapt. The ERS cut-off speed is kept from "
+               "the lap above.")
+    if st.button("Compute lift ranking", type="primary"):
+        st.session_state["lift_requested"] = True
+    if st.session_state.get("lift_requested"):
+        setup_items = tuple(sorted(setup.items()))
+        lifts = lift_table(str(car_path), setup_items, track_name, LINES[line_label],
+                           tuple(zones), ers_on, float(dv))
+        focus = {"Both axles": "total", "Front axle": "front", "Rear axle": "rear"}[axle_focus]
+        lifts = sorted(lifts, key=lambda r: r.per_tenth(focus), reverse=True)
+        best = lifts[0]
+        de_focus = {"total": best.de_total_kj, "front": best.de_front_kj,
+                    "rear": best.de_rear_kj}[focus]
+        st.success(f"Best place to lift: **{best.corner}** (s = {best.s_m:.0f} m, "
+                   f"{best.v_min_kph:.0f} km/h). Taking it {dv} km/h slower costs "
+                   f"**{best.dt_s:.3f} s** and saves **{de_focus:.0f} kJ** "
+                   f"({'both axles' if focus == 'total' else focus + ' axle'}): "
+                   f"{best.per_tenth(focus):.0f} kJ per tenth.")
+        df = pd.DataFrame([{
+            "Rank": i + 1, "Corner": r.corner, "Distance [m]": round(r.s_m),
+            "Min speed [km/h]": round(r.v_min_kph, 1), "Time lost [s]": r.dt_s,
+            "Saved front [kJ]": r.de_front_kj, "Saved rear [kJ]": r.de_rear_kj,
+            "Saved total [kJ]": r.de_total_kj, "kJ per tenth": r.per_tenth(focus),
+            "Limiting axle": r.limiting_axle} for i, r in enumerate(lifts)])
+        st.dataframe(df, hide_index=True, width="stretch", column_config={
+            "Time lost [s]": st.column_config.NumberColumn(format="%.3f"),
+            "Saved front [kJ]": st.column_config.NumberColumn(format="%.1f"),
+            "Saved rear [kJ]": st.column_config.NumberColumn(format="%.1f"),
+            "Saved total [kJ]": st.column_config.NumberColumn(format="%.1f"),
+            "kJ per tenth": st.column_config.ProgressColumn(
+                format="%.1f", min_value=0.0, max_value=float(df["kJ per tenth"].max()))})
+        fs = go.Figure(go.Scatter(
+            x=df["Time lost [s]"], y=df[{"total": "Saved total [kJ]", "front": "Saved front [kJ]",
+                                         "rear": "Saved rear [kJ]"}[focus]],
+            mode="markers+text", text=df["Corner"], textposition="top center",
+            marker=dict(size=10, color=df["kJ per tenth"], colorscale="Viridis")))
+        fs.update_layout(height=380, margin=dict(t=20, b=40), xaxis_title="Lap time lost [s]",
+                         yaxis_title="Tyre energy saved [kJ]")
+        st.plotly_chart(fs, width="stretch")
+        st.caption("Top-left is best: much energy for little time. Corners are numbered from "
+                   "the TUM start point, not with the official turn numbers.")
 
 with tab_aero:
     v_axis = np.arange(0, max(base.v.max(), new.v.max()) + 1, 1.0)

@@ -35,6 +35,10 @@ tyre:
   mu_min_factor: 0.5
   radius_m: 0.36
   rolling_resistance: 0.012
+  peak_slip_angle_deg: 6.0
+  peak_slip_ratio: 0.1
+  shape_y: 1.3
+  shape_x: 1.6
 powertrain:
   drive: rwd
   torque_curve:

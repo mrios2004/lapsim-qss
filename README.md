@@ -5,7 +5,7 @@ YAML file per car: `cars/f1_2025.yaml`, `cars/f2_2024.yaml`, ...
 
 The goal is a performance-engineering tool rather than a lap-time number:
 
-- **Tyre management:** which corners the driver should lift in to save the most tyre energy for the least lap time *(planned, M4)*.
+- **Tyre management:** which corners the driver should lift in to save the most tyre energy for the least lap time ([M4](#tyre-management-m4)).
 - **Optimum downforce per circuit:** a sweep of downforce levels along a fitted drag polar, separating the time gained in corners from the time lost on straights *(planned, M5)*.
 
 Results are model outputs. They should be read as sensitivities with
@@ -24,7 +24,7 @@ uncertainty, not as exact values.
 | M2 | Lateral load transfer per wheel (roll-stiffness distribution), load-sensitive tyres per wheel | **done** |
 | Aero map | Aero map mode: ride-height ramp (springs + tyres), wing angles, balance read from the map | **done** |
 | M3 | F1 calibration against FastF1 laps (4 circuits, leave-one-out validation) | **done** |
-| M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | |
+| M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | **done** |
 | M5 | Drag polar, downforce sweep, speed-trap validation, race criteria (top speed, tyre energy) | |
 | M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
 | M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
@@ -35,7 +35,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 34 tests
+py -3.12 -m pytest                                   # 40 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -67,6 +67,7 @@ Every change is compared with the baseline car file. The app shows:
 - a cumulative Δt trace along the lap;
 - a track map coloured by speed, or by speed change;
 - a per-corner table, whose Δt values add up to the lap delta, with the axle that limits each corner;
+- tyre energy per wheel, a map of where the tyres slide, energy per corner and axle, and the lift ranking: where the driver should lift to save the most tyre energy for the least time (M4);
 - ride heights, downforce, aero balance and L/D vs speed. A warning appears when the setup takes the car outside the aero map (too low or too soft).
 
 The modified setup can be downloaded as a new car YAML.
@@ -80,6 +81,7 @@ reuse them unchanged.
 
 ```bash
 py -3.12 scripts/run_lap.py --car cars/f1_2025.yaml --track Silverstone --compare cars/f2_2024.yaml
+py -3.12 scripts/run_lap.py --car cars/f1_2025_calibrated.yaml --track Spielberg --lift 5   # tyre energy + lift ranking
 ```
 
 `run_lap.py` prints lap time, top speed and a corner table (minimum speed and
@@ -214,6 +216,60 @@ predictions (fit on three circuits, predict the fourth).
 
 ![Calibrated F1 vs real laps at the Red Bull Ring](docs/img/calibration_spielberg.png)
 
+## Tyre management (M4)
+
+**The question.** In which corners should the driver lift to save the most
+tyre for the least lap time ("lift 5 km/h here: little time lost, lots of
+tyre saved")?
+
+**Energy proxy.** A tyre that transmits force without sliding dissipates no
+energy. What heats and wears it is the sliding power
+`P = |Fy|·v·tan(α) + |Fx|·v·|κ|`, so energy per metre = `|Fy|·tan α + |Fx|·|κ|`.
+The QSS solver gives forces but no slip, so the slip is recovered from the force
+with the inverse of a simplified Magic Formula (`F = D·sin(C·atan(B·s))`,
+`D = μ(Fz)·Fz`):
+
+`s/s_peak = tan(asin(F/D)/C) / tan(π/(2C))`
+
+Slip grows slowly at low utilisation and steeply near the peak. That
+non-linearity is the point: a few km/h at the limit save far more than the same
+lift in a corner taken at 80 %. Further modelling choices:
+
+- **Combined slip:** the friction-ellipse utilisation of each axle sets the slip magnitude, split between α and κ in proportion to the lateral and longitudinal demand.
+- **Left/right split:** both tyres of an axle work at the same utilisation; the outer tyre carries more force and does more work.
+- **Longitudinal force:** traction goes on the rear axle; braking is split by ideal brake balance.
+- **Slip parameters:** peak slip angle, peak slip ratio and the shape factors C are in the `tyre` section of each car file, tagged `[est]`.
+
+**Lift sensitivity.** For each corner the lap is re-simulated with the whole
+arc of that corner taken `dv` km/h slower (the arc is where the curvature is at
+least 60 % of its peak). Braking and exit adapt, and the tyre energy of the
+whole lap is compared. The ranking metric is **energy saved per tenth of a
+second lost**, overall or per axle (front-limited and rear-limited tyres need
+different advice). The ERS cut-off speed is kept from the baseline lap, so
+lifts are compared without re-optimising the hybrid deployment.
+
+Example, calibrated F1 at the Red Bull Ring, each corner 5 km/h slower:
+
+| Corner | Min speed | Time lost | Saved front | Saved rear | kJ per tenth |
+|---|---|---|---|---|---|
+| C6 | 230 km/h | 0.054 s | 6.3 kJ | 33.5 kJ | 74 |
+| C4 | 185 km/h | 0.101 s | 12.8 kJ | 52.3 kJ | 64 |
+| C5 | 192 km/h | 0.098 s | 10.1 kJ | 43.9 kJ | 55 |
+| … | | | | | |
+| C2 | 91 km/h | 0.256 s | 9.6 kJ | 24.4 kJ | 13 |
+
+Fast corners taken at the limit are the cheapest place to save tyre. In slow
+corners a lift costs time all the way down the next straight.
+
+![Tyre energy tab](docs/img/app_tyre_energy.png)
+
+**Limits.** This is a proxy, not a wear model. It has no tyre temperature,
+compound or track abrasiveness, and the slip comes from a steady-state curve
+with estimated parameters. Rear energy dominates because the car is rear-wheel
+drive and traction-limited on corner exits. Use it to *rank* corners and setups.
+Validating it against per-wheel slip and force telemetry (e.g. Assetto Corsa
+Competizione) is a possible next step.
+
 ## Current numbers (uncalibrated parameters)
 
 For the calibrated F1 see the calibration report; at Silverstone it gives 1:24.6
@@ -258,7 +314,7 @@ are less certain than the F1 ones.
 - Roll-stiffness distribution is a single number (LLTD). Roll centres, anti-roll geometry and camber are lumped into it. There is no shift time.
 - The aero map ignores pitch, roll and yaw: ride heights come from downforce only, not from braking dive or cornering roll.
 - F1 ERS is applied at full power whenever it helps. The deployed energy is reported against the 4 MJ energy-store limit; MGU-H → MGU-K energy, which is unlimited, is not modelled.
-- Wear depends on more than energy (temperature, sliding).
+- Tyre energy is a sliding-energy proxy: wear also depends on temperature, compound and surface, and the slip curve parameters are estimates.
 - The calibration uses four qualifying sessions of one season. With more circuits (especially low-downforce ones such as Monza) ClA and grip would separate better.
 
 ## Data and references

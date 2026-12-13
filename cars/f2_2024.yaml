@@ -52,6 +52,11 @@ tyre:                          # Pirelli 18" slicks
   mu_min_factor: 0.5           # [est]
   radius_m: 0.36               # [est]
   rolling_resistance: 0.012    # [est]
+  # Slip curve for the tyre-energy proxy (simplified Magic Formula), M4
+  peak_slip_angle_deg: 6.0     # [est] slip angle at peak lateral force
+  peak_slip_ratio: 0.10        # [est] slip ratio at peak longitudinal force
+  shape_y: 1.30                # [est] Magic Formula C, lateral
+  shape_x: 1.60                # [est] Magic Formula C, longitudinal
 
 powertrain:
   drive: rwd

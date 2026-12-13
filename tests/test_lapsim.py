@@ -464,3 +464,78 @@ def test_calibration_recovers_known_parameters(f1):
     res = fit(f1, [ref], [ALL_PARAMS["cla_m2"], ALL_PARAMS["mu_y"]], stride=2)
     assert res.values["cla_m2"] == pytest.approx(truth["cla_m2"], rel=0.03)
     assert res.values["mu_y"] == pytest.approx(truth["mu_y"], rel=0.02)
+
+
+# ------------------------------------------------------- M4: tyre energy, lifts
+
+def test_magic_formula_inverse_roundtrip():
+    from lapsim.tyre_energy import slip_from_utilisation, utilisation_from_slip
+    u = np.linspace(0, 1, 21)
+    for c in (1.3, 1.6):
+        s = slip_from_utilisation(u, c)
+        assert np.allclose(utilisation_from_slip(s, c), u, atol=1e-9)
+        assert s[-1] == pytest.approx(1.0)  # full utilisation = peak slip
+        # Slip rises steeply near the peak: the last 10 % of grip costs much more
+        # slip than the first 10 %.
+        assert (s[-1] - s[-3]) > 5 * (s[2] - s[0])
+
+
+def test_tyre_energy_wheels_and_axles(f1):
+    from lapsim.tyre_energy import tyre_energy
+    track = circle_track(80.0)  # left turn
+    res = simulate_lap(f1, track)
+    e = tyre_energy(f1, res)
+    assert np.allclose(e.front_per_m + e.rear_per_m, e.total_per_m)
+    fl, fr, rl, rr = (e.per_wheel_kj[w] for w in ("FL", "FR", "RL", "RR"))
+    assert fr > fl and rr > rl  # outer (right) tyres work harder in a left turn
+    assert sum(e.per_wheel_kj.values()) == pytest.approx(e.total_kj)
+
+
+def test_tyre_energy_grows_faster_than_force(f1):
+    """Same corner at 95 % and 70 % of the limit speed: lateral force scales
+    with v^2, energy must scale much faster because slip rises near the peak."""
+    from lapsim.tyre_energy import tyre_energy
+    track = circle_track(80.0)
+    fast = simulate_lap(f1, track)
+    cap = np.full(len(track.s), 0.70 * fast.v.mean())
+    slow = simulate_lap(f1, track, speed_cap=cap)
+    e_fast = tyre_energy(f1, fast).total_kj
+    e_slow = tyre_energy(f1, slow).total_kj
+    force_ratio = (fast.v.mean() / slow.v.mean()) ** 2
+    assert e_fast / e_slow > 2 * force_ratio
+
+
+def test_corner_segments_cover_the_lap(f1):
+    from lapsim.tyre_energy import energy_by_corner, tyre_energy
+    track = from_curvature(np.r_[np.full(120, 1 / 25.0), np.zeros(600), np.full(200, 1 / 120.0),
+                                 np.zeros(500), np.full(100, -1 / 40.0), np.zeros(400)], 1.0)
+    res = simulate_lap(f1, track)
+    e = tyre_energy(f1, res)
+    rows = energy_by_corner(res, e)
+    assert len(rows) >= 2
+    assert sum(r["total_kj"] for r in rows) == pytest.approx(e.total_kj, rel=1e-9)
+
+
+def test_lifting_costs_time_and_saves_energy(f1):
+    from lapsim.tyre_energy import lift_sensitivity
+    track = from_curvature(np.r_[np.full(120, 1 / 25.0), np.zeros(600), np.full(200, 1 / 120.0),
+                                 np.zeros(500), np.full(100, -1 / 40.0), np.zeros(400)], 1.0)
+    small, base = lift_sensitivity(f1, track, dv_kph=3)
+    big, _ = lift_sensitivity(f1, track, dv_kph=10, baseline=base)
+    assert all(r.dt_s > 0 and r.de_total_kj > 0 for r in small)
+    by_corner = {r.corner: r for r in small}
+    for r in big:
+        assert r.dt_s > by_corner[r.corner].dt_s
+        assert r.de_total_kj > by_corner[r.corner].de_total_kj
+    assert small == sorted(small, key=lambda r: r.kj_per_tenth, reverse=True)
+
+
+def test_app_lift_ranking():
+    pytest.importorskip("streamlit")
+    if not tum_csv_path("Silverstone").exists():
+        pytest.skip("Silverstone data not downloaded")
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    next(b for b in at.button if b.label == "Compute lift ranking").click().run()
+    assert not at.exception
+    assert at.success and "Best place to lift" in at.success[0].value

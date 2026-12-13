@@ -4,6 +4,7 @@ Examples:
     py -3.12 scripts/run_lap.py --car cars/f1_2025.yaml --track Spielberg
     py -3.12 scripts/run_lap.py --car cars/f2_2024.yaml --track Silverstone --compare cars/f1_2025.yaml
     py -3.12 scripts/run_lap.py --car cars/f1_2025.yaml --track Monza --drs 0.93:0.05 0.62:0.70
+    py -3.12 scripts/run_lap.py --car cars/f1_2025_calibrated.yaml --track Silverstone --lift 5
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ def main() -> None:
                    metavar="START:END", help="DRS zones as lap fractions")
     p.add_argument("--no-ers", action="store_true", help="disable the hybrid system")
     p.add_argument("--compare", nargs="*", default=[], help="other car YAMLs to overlay")
+    p.add_argument("--lift", type=float, default=None, metavar="KPH",
+                   help="tyre energy per wheel and lift ranking: each corner taken KPH slower")
     p.add_argument("--out", default=str(ROOT / "outputs"), help="output folder")
     args = p.parse_args()
 
@@ -57,6 +60,20 @@ def main() -> None:
         for c in find_corners(res, track.kappa):
             print(f"    C{c.number:<2d} s={c.s:6.0f} m  {c.v_min_kph:5.1f} km/h  "
                   f"{c.direction:5s} {c.limiting_axle}")
+
+    if args.lift:
+        from lapsim.tyre_energy import lift_sensitivity, tyre_energy
+        car = load_car(args.car)
+        e = tyre_energy(car, results[0])
+        print("\nTyre energy proxy [kJ/lap]: " + "  ".join(f"{w} {v:.0f}" for w, v in e.per_wheel_kj.items())
+              + f"  total {e.total_kj:.0f}")
+        lifts, _ = lift_sensitivity(car, track, dv_kph=args.lift, ers=not args.no_ers,
+                                    baseline=results[0])
+        print(f"Lift ranking (each corner {args.lift:g} km/h slower), best first:")
+        print("   corner  s [m]  vmin   time lost  saved F  saved R  kJ/0.1s")
+        for r in lifts:
+            print(f"   {r.corner:6s} {r.s_m:6.0f} {r.v_min_kph:5.0f}   {r.dt_s:7.3f} s  "
+                  f"{r.de_front_kj:6.1f}  {r.de_rear_kj:6.1f}  {r.kj_per_tenth:7.1f}")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
