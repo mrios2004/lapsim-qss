@@ -77,9 +77,10 @@ def main() -> None:
     p.add_argument("--top", type=int, default=3)
     p.add_argument("--reference-dir", default=None,
                    help="use an exported session folder instead of downloading")
-    p.add_argument("--track", required=True, help="TUM track name")
+    p.add_argument("--track", default=None,
+                   help="track name (default: from --reference-dir)")
     p.add_argument("--car", default=str(ROOT / "cars" / "f1_2025.yaml"))
-    p.add_argument("--line", default="tum", choices=["tum", "mincurv", "centre"])
+    p.add_argument("--line", default=None, choices=["tum", "mincurv", "centre", "fastf1"])
     p.add_argument("--no-shift", action="store_true", help="do not align the traces along the lap")
     p.add_argument("--out", default=str(ROOT / "outputs"))
     args = p.parse_args()
@@ -93,8 +94,13 @@ def main() -> None:
         session = session_from_fastf1(args.year, gp, args.session, args.driver, args.top)
     if not session.laps:
         sys.exit("No timed laps found.")
+    if session.wet:
+        print("WARNING: wet session (intermediate/wet tyres or rain): the model is for dry laps.")
 
-    track = build_track(args.track, line=args.line)
+    from lapsim.f1tracks import default_line, session_track_name
+    name = args.track or session_track_name(session)
+    args.track = name
+    track = build_track(name, line=args.line or default_line(name))
     car = load_car(args.car)
     ref = reference_on_track(session, track)
     if not args.no_shift:

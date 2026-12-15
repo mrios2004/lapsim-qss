@@ -385,5 +385,6 @@ def _simulate(car: Car, track: Track, ers: bool, use_drs: bool, ers_cut: float,
         limiting_axle=limiting, regime=regime, ers_energy_mj=ers_mj,
         ers_budget_mj=car.powertrain.ers.deploy_mj_per_lap,
         extras={"v_fwd": v_fwd, "v_bwd": v_bwd, "v_cap": v_cap, "ers_energy_segments": e_seg,
-                "grade": np.asarray(grade), "drs": drs, "ds": ds, "kappa": kappa},
+                "grade": np.asarray(grade), "drs": drs, "ds": ds, "kappa": kappa,
+                "official_corners": track.official_corners},
     )

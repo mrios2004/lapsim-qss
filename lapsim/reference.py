@@ -69,6 +69,12 @@ class RefSession:
         return f"{self.year} {self.event} {self.session}"
 
     @property
+    def wet(self) -> bool:
+        """Any lap on intermediate/wet tyres or in rain (not comparable with a dry model)."""
+        return any(str(lap.meta.get("compound", "")).upper() in ("INTERMEDIATE", "WET")
+                   or (lap.meta.get("weather") or {}).get("Rainfall") for lap in self.laps)
+
+    @property
     def air_density(self) -> float | None:
         vals = [lap.meta.get("air_density_kgm3") for lap in self.laps]
         vals = [v for v in vals if v]
@@ -115,34 +121,60 @@ def fit_transform(points_m: np.ndarray, track: Track, coarse_step_deg: float = 2
         a = np.radians(deg)
         return np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
 
-    best = (np.inf, None, None)
+    coarse = []
     for ang in np.arange(0.0, 360.0, coarse_step_deg):
         r = rot(ang)
         t = target.mean(0) - (points_m @ r.T).mean(0)
         d, _ = tree.query(points_m @ r.T + t)
-        score = np.mean(np.minimum(d, 30.0))
-        if score < best[0]:
-            best = (score, r, t)
-    _, r, t = best
-    for _ in range(icp_iterations):  # point-to-point ICP (Kabsch)
-        d, idx = tree.query(points_m @ r.T + t)
-        w = d < inlier_m
-        a, b = points_m[w], target[idx[w]]
-        ca, cb = a.mean(0), b.mean(0)
-        u, _, vt = np.linalg.svd((a - ca).T @ (b - cb))
-        r = (u @ vt).T
-        if np.linalg.det(r) < 0:
-            vt[-1] *= -1
+        coarse.append((float(np.mean(np.minimum(d, 30.0))), ang, r, t))
+    coarse.sort(key=lambda c: c[0])
+
+    def icp(r, t):
+        for _ in range(icp_iterations):  # point-to-point ICP (Kabsch)
+            d, idx = tree.query(points_m @ r.T + t)
+            w = d < inlier_m
+            a, b = points_m[w], target[idx[w]]
+            ca, cb = a.mean(0), b.mean(0)
+            u, _, vt = np.linalg.svd((a - ca).T @ (b - cb))
             r = (u @ vt).T
-        t = cb - ca @ r.T
+            if np.linalg.det(r) < 0:
+                vt[-1] *= -1
+                r = (u @ vt).T
+            t = cb - ca @ r.T
+        d, _ = tree.query(points_m @ r.T + t)
+        return float(np.mean(d)), r, t
+
+    # Multi-start: elongated circuits (e.g. Monza) can trap a single ICP run.
+    best = min((icp(r, t) for _, _, r, t in coarse[:5]), key=lambda c: c[0])
+    _, r, t = best
     d, _ = tree.query(points_m @ r.T + t)
     return RigidTransform(rotation=r, translation=t, mean_error_m=float(d.mean()))
 
 
-def project(track: Track, xy: np.ndarray):
-    """Distance along the track (s, wrapped) and signed lateral offset of points."""
+def project(track: Track, xy: np.ndarray, ordered: bool = False, window_m: float = 150.0):
+    """Distance along the track (s, wrapped) and signed lateral offset of points.
+
+    ordered=True: the points are consecutive samples of one lap (time order).
+    Each point is then matched only to track points near where the lap should
+    be (from the path length travelled so far), which avoids jumping to the
+    other branch where the track crosses itself (e.g. Suzuka's bridge)."""
     target = np.c_[track.x, track.y]
-    _, idx = cKDTree(target).query(xy)
+    xy = np.asarray(xy, dtype=float)
+    if not ordered:
+        _, idx = cKDTree(target).query(xy)
+    else:
+        n = len(target)
+        step = float(np.mean(track.ds))
+        path = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        _, i0 = cKDTree(target).query(xy[0])
+        ratio = path[-1] / track.length
+        scale = 1.0 / ratio if 0.9 < ratio < 1.1 else 1.0  # full lap: absorb length mismatch
+        s_hint = track.s[i0] + path * scale
+        w = int(window_m / step)
+        idx = np.empty(len(xy), dtype=int)
+        for k, (p, sh) in enumerate(zip(xy, s_hint)):
+            c = (int(round(sh / step)) + np.arange(-w, w + 1)) % n
+            idx[k] = c[np.argmin(np.hypot(*(target[c] - p).T))]
     nx, ny = normals(track.x, track.y)
     tx, ty = ny, -nx  # unit tangent
     dv = xy - target[idx]
@@ -158,8 +190,10 @@ def _on_grid(s_pts, values, grid, length):
 
 
 def _kernel_on_grid(s_pts, values, grid, length, sigma_m):
+    """Gaussian kernel average on a periodic grid; sigma_m can vary per grid point."""
     d = (grid[:, None] - s_pts[None, :] + length / 2) % length - length / 2
-    w = np.exp(-0.5 * (d / sigma_m) ** 2)
+    sig = np.broadcast_to(np.asarray(sigma_m, dtype=float), grid.shape)[:, None]
+    w = np.exp(-0.5 * (d / sig) ** 2)
     return (w @ np.asarray(values, dtype=float)) / np.maximum(w.sum(1), 1e-12)
 
 
@@ -206,12 +240,12 @@ def reference_on_track(session: RefSession, track: Track, z_sigma_m: float = 40.
     z_s, z_v = [], []
     for lap in session.laps:
         tel = lap.telemetry
-        s, _ = project(track, tf.apply(tel[["X", "Y"]].to_numpy() / 10.0))
+        s, _ = project(track, tf.apply(tel[["X", "Y"]].to_numpy() / 10.0), ordered=True)
         v_laps.append(_on_grid(s, tel["Speed"], grid, track.length))
         thr.append(_on_grid(s, tel["Throttle"].clip(0, 100), grid, track.length))
         brk.append(_on_grid(s, tel["Brake"].astype(float), grid, track.length))
         drs.append(_on_grid(s, (tel["DRS"] >= DRS_OPEN_MIN).astype(float), grid, track.length))
-        ps, _ = project(track, tf.apply(lap.position[["X", "Y"]].to_numpy() / 10.0))
+        ps, _ = project(track, tf.apply(lap.position[["X", "Y"]].to_numpy() / 10.0), ordered=True)
         z_s.append(ps)
         z_v.append(lap.position["Z"].to_numpy() / 10.0)
     z = _kernel_on_grid(np.concatenate(z_s), np.concatenate(z_v), grid, track.length, z_sigma_m)

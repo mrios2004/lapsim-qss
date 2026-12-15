@@ -55,7 +55,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .analysis import find_corners
+from .analysis import corner_arc, find_corners
 from .car import G, Car
 from .qss import LapResult, simulate_lap
 from .track import Track
@@ -195,31 +195,11 @@ def energy_by_corner(result: LapResult, energy: TyreEnergy, prominence_kph: floa
     for c, i0, i1 in corner_segments(result, prominence_kph):
         f = _sum_over(energy.front_per_m, energy.ds, i0, i1) / 1e3
         r = _sum_over(energy.rear_per_m, energy.ds, i0, i1) / 1e3
-        rows.append({"corner": f"C{c.number}", "s_m": round(c.s), "v_min_kph": round(c.v_min_kph, 1),
+        rows.append({"corner": c.label, "s_m": round(c.s), "v_min_kph": round(c.v_min_kph, 1),
                      "front_kj": f, "rear_kj": r, "total_kj": f + r,
                      "peak_util_front": float(energy.utilisation[0][c.index]),
                      "peak_util_rear": float(energy.utilisation[1][c.index])})
     return rows
-
-
-def corner_arc(result: LapResult, apex_index: int, threshold: float = 0.6,
-               search_m: float = 50.0) -> np.ndarray:
-    """Indices of the corner's arc: contiguous points around the curvature
-    peak near the apex where |curvature| >= threshold x peak."""
-    kappa = np.abs(result.extras.get("kappa", result.ay / np.maximum(result.v**2, 1e-6)))
-    n = len(kappa)
-    ds = float(np.median(np.diff(result.s)))
-    w = int(search_m / ds)
-    window = np.arange(apex_index - w, apex_index + w + 1) % n
-    peak = int(window[np.argmax(kappa[window])])
-    level = threshold * kappa[peak]
-    lo = peak
-    while kappa[(lo - 1) % n] >= level and (peak - lo) < n // 4:
-        lo -= 1
-    hi = peak
-    while kappa[(hi + 1) % n] >= level and (hi - peak) < n // 4:
-        hi += 1
-    return np.arange(lo, hi + 1) % n
 
 
 @dataclass
@@ -264,7 +244,7 @@ def lift_sensitivity(car: Car, track: Track, dv_kph: float = 5.0, ers: bool = Tr
         cap[arc] = np.maximum(base.v[arc] - dv_kph / 3.6, 5.0 / 3.6)
         lifted = simulate_lap(car, track, ers=ers, speed_cap=cap, ers_cut_kph=cut)
         e = tyre_energy(car, lifted).axle_kj()
-        out.append(LiftResult(corner=f"C{c.number}", s_m=c.s, direction=c.direction,
+        out.append(LiftResult(corner=c.label, s_m=c.s, direction=c.direction,
                               v_min_kph=c.v_min_kph, dv_kph=dv_kph,
                               dt_s=lifted.lap_time - base.lap_time,
                               de_front_kj=e_base["front"] - e["front"],

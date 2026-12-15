@@ -1,7 +1,8 @@
 """Calibrate a car against real laps exported with scripts/export_reference.py (M3).
 
-    py -3.12 scripts/calibrate.py                         # F1 2025 vs all exported sessions
-    py -3.12 scripts/calibrate.py --no-loo                # skip leave-one-out (faster)
+    py -3.12 scripts/calibrate.py                         # the four sessions of the report
+    py -3.12 scripts/calibrate.py --sessions Monza Suzuka Spielberg Budapest
+    py -3.12 scripts/calibrate.py --all --no-loo          # every exported session (slow)
 
 Writes:
     cars/<car>_calibrated.yaml        calibrated car (fit summary in the header)
@@ -28,6 +29,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from lapsim import build_track, load_car  # noqa: E402
 from lapsim.calibration import DEFAULT_PARAMS, fit_aligned, score  # noqa: E402
+from lapsim.f1tracks import default_line, session_track_name  # noqa: E402
 from lapsim.plots import format_lap_time  # noqa: E402
 from lapsim.reference import list_sessions, load_session, reference_on_track  # noqa: E402
 from lapsim.setup import car_to_yaml  # noqa: E402
@@ -67,6 +69,9 @@ def main() -> None:
     p.add_argument("--car", default=str(ROOT / "cars" / "f1_2025.yaml"))
     p.add_argument("--reference-dir", default=str(ROOT / "data" / "reference"))
     p.add_argument("--no-loo", action="store_true", help="skip leave-one-out validation")
+    p.add_argument("--sessions", nargs="*", default=["Spielberg", "Silverstone", "Spa", "Budapest"],
+                   help="sessions whose folder name contains any of these (default: the report's four)")
+    p.add_argument("--all", action="store_true", help="use every exported session")
     p.add_argument("--out-dir", default=str(ROOT / "outputs" / "calibration"))
     args = p.parse_args()
 
@@ -75,6 +80,8 @@ def main() -> None:
     if car.aero.model != "constant":
         sys.exit("Calibration currently supports constant-aero cars (the F1 file).")
     folders = list_sessions(args.reference_dir)
+    if not args.all:
+        folders = [f for f in folders if any(k.lower() in f.name.lower() for k in args.sessions)]
     if len(folders) < 2:
         sys.exit("Need at least two exported sessions in data/reference/ "
                  "(run scripts/export_reference.py).")
@@ -85,9 +92,14 @@ def main() -> None:
     refs = []
     for f in folders:
         ses = load_session(f)
-        ref = reference_on_track(ses, build_track(ses.tum_name))
-        print(f"  {ses.label}: {len(ses.laps)} laps, XY alignment {ref.transform.mean_error_m:.1f} m,"
-              f" air density {ses.air_density:.3f}")
+        if ses.wet:
+            print(f"  {ses.label}: wet session, skipped")
+            continue
+        name = session_track_name(ses)
+        line = default_line(name)
+        ref = reference_on_track(ses, build_track(name, line=line))
+        print(f"  {ses.label}: {len(ses.laps)} laps on {name} ({line} line), XY alignment "
+              f"{ref.transform.mean_error_m:.1f} m, air density {ses.air_density:.3f}")
         refs.append(ref)
 
     t0 = time.time()

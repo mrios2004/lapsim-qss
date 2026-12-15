@@ -31,7 +31,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--car", required=True, help="car YAML file")
     p.add_argument("--track", required=True, help="TUM track name, e.g. Spielberg")
-    p.add_argument("--line", default="tum", choices=["tum", "mincurv", "centre"])
+    p.add_argument("--line", default=None, choices=["tum", "mincurv", "centre", "fastf1"],
+                   help="driven line (default: tum if its layout matches the real one, else fastf1)")
     p.add_argument("--drs", nargs="*", type=parse_zone, default=[],
                    metavar="START:END", help="DRS zones as lap fractions")
     p.add_argument("--no-ers", action="store_true", help="disable the hybrid system")
@@ -41,7 +42,8 @@ def main() -> None:
     p.add_argument("--out", default=str(ROOT / "outputs"), help="output folder")
     args = p.parse_args()
 
-    track = build_track(args.track, line=args.line)
+    from lapsim.f1tracks import default_line
+    track = build_track(args.track, line=args.line or default_line(args.track))
     if args.drs:
         track.set_drs_zones(args.drs)
 
@@ -58,7 +60,7 @@ def main() -> None:
             print(f"  ERS deployed  {res.ers_energy_mj:.2f} MJ{flag}")
         print("  corners (min speed, limiting axle):")
         for c in find_corners(res, track.kappa):
-            print(f"    C{c.number:<2d} s={c.s:6.0f} m  {c.v_min_kph:5.1f} km/h  "
+            print(f"    {c.label:8s} s={c.s:6.0f} m  {c.v_min_kph:5.1f} km/h  "
                   f"{c.direction:5s} {c.limiting_axle}")
 
     if args.lift:
@@ -70,9 +72,9 @@ def main() -> None:
         lifts, _ = lift_sensitivity(car, track, dv_kph=args.lift, ers=not args.no_ers,
                                     baseline=results[0])
         print(f"Lift ranking (each corner {args.lift:g} km/h slower), best first:")
-        print("   corner  s [m]  vmin   time lost  saved F  saved R  kJ/0.1s")
+        print("   corner    s [m]  vmin   time lost  saved F  saved R  kJ/0.1s")
         for r in lifts:
-            print(f"   {r.corner:6s} {r.s_m:6.0f} {r.v_min_kph:5.0f}   {r.dt_s:7.3f} s  "
+            print(f"   {r.corner:8s} {r.s_m:6.0f} {r.v_min_kph:5.0f}   {r.dt_s:7.3f} s  "
                   f"{r.de_front_kj:6.1f}  {r.de_rear_kj:6.1f}  {r.kj_per_tenth:7.1f}")
 
     out = Path(args.out)

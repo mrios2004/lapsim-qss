@@ -539,3 +539,72 @@ def test_app_lift_ranking():
     next(b for b in at.button if b.label == "Compute lift ranking").click().run()
     assert not at.exception
     assert at.success and "Best place to lift" in at.success[0].value
+
+
+# ------------------------------------------- FastF1 tracks and official corners
+
+def _figure_eight(n=2000, a=300.0):
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    x, y = a * np.sin(t), a * np.sin(t) * np.cos(t)  # lemniscate of Gerono: crosses at (0, 0)
+    from lapsim.track import Track, curvature_closed, resample_closed
+    x, y, _ = resample_closed(x, y, 2.0)
+    seg = np.hypot(np.diff(np.r_[x, x[0]]), np.diff(np.r_[y, y[0]]))
+    return Track("eight", s=np.r_[0, np.cumsum(seg)[:-1]], x=x, y=y,
+                 kappa=curvature_closed(x, y), ds=seg)
+
+
+def test_ordered_projection_stays_on_its_branch_at_a_crossing():
+    from lapsim.reference import project
+    track = _figure_eight()
+    rng = np.random.default_rng(3)
+    # Samples of one lap, starting a quarter lap away from the crossing (a real
+    # lap starts at the finish line, not on the bridge).
+    idx = (np.arange(0, len(track.s), 5) + len(track.s) // 4) % len(track.s)
+    pts = np.c_[track.x[idx], track.y[idx]] + rng.normal(0, 1.5, (len(idx), 2))
+    s_ord, _ = project(track, pts, ordered=True)
+    err = np.abs((s_ord - track.s[idx] + track.length / 2) % track.length - track.length / 2)
+    assert err.max() < 10.0  # never jumps to the other branch
+    # A sample right at the crossing is equally close to both branches; the
+    # ordered projection keeps the branch the lap is on.
+    k = int(np.argmin(np.hypot(track.x, track.y)))  # crossing point on this branch
+    seq = np.r_[np.arange(k - 300, k, 5), [k]] % len(track.s)
+    pts = np.c_[track.x[seq], track.y[seq]]
+    s_seq, _ = project(track, pts, ordered=True)
+    assert abs((s_seq[-1] - track.s[k] + track.length / 2) % track.length - track.length / 2) < 10
+
+
+def test_official_corner_labels():
+    from lapsim.analysis import find_corners
+    kappa = np.r_[np.zeros(300), np.full(60, 1 / 30.0), np.zeros(400),
+                  np.full(40, -1 / 25.0), np.full(40, 1 / 25.0), np.zeros(500)]
+    track = from_curvature(kappa, 1.0)
+    # Official turns: T1 in the first corner, T2/T3 in the chicane, T4 far away.
+    track.official_corners = (["1", "2", "3", "4"], np.array([330.0, 775.0, 805.0, 1300.0]))
+    f1 = load_car(ROOT / "cars" / "f1_2025.yaml")
+    res = simulate_lap(f1, track)
+    labels = [c.label for c in find_corners(res, res.extras["kappa"])]
+    assert labels[0] == "T1"
+    assert any(lab in ("T2-T3", "T2", "T3") for lab in labels[1:])
+    assert "T4" not in labels  # no corner there
+    track.official_corners = None
+    res = simulate_lap(f1, track)
+    assert [c.label for c in find_corners(res, res.extras["kappa"])][0] == "C1"
+
+
+REF_SPIELBERG = ROOT / "data" / "reference" / "2025_11_Spielberg_Q"
+
+
+@pytest.mark.skipif(not (REF_SPIELBERG.exists() and tum_csv_path("Spielberg").exists()),
+                    reason="needs exported FastF1 data and the TUM Spielberg track")
+def test_line_rebuilt_from_fastf1_matches_tum(f1):
+    from lapsim.f1tracks import line_from_session
+    from lapsim.reference import load_session
+    from lapsim.track import Track, curvature_closed
+    x, y, z = line_from_session(load_session(REF_SPIELBERG))
+    seg = np.hypot(np.diff(np.r_[x, x[0]]), np.diff(np.r_[y, y[0]]))
+    rebuilt = Track("rebuilt", s=np.r_[0, np.cumsum(seg)[:-1]], x=x, y=y,
+                    kappa=curvature_closed(x, y, 0.1), ds=seg)
+    tum = build_track("Spielberg", attach_f1=False)
+    assert rebuilt.length == pytest.approx(tum.length, rel=0.01)
+    assert np.ptp(z) == pytest.approx(63, abs=8)  # Red Bull Ring elevation
+    assert simulate_lap(f1, rebuilt).lap_time == pytest.approx(simulate_lap(f1, tum).lap_time, rel=0.015)

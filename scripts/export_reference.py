@@ -6,13 +6,17 @@ For each session it saves the fastest lap of the top-N qualifiers:
         <DRV>_telemetry.csv   car + position data merged (Distance, Speed, RPM, nGear,
                               Throttle, Brake, DRS, X, Y, Z, ...); times in seconds
         <DRV>_position.csv    raw position samples (X, Y, Z in 1/10 m, as FastF1 gives them)
+        corners.csv           official corner numbers and positions (FastF1 circuit info)
         meta.json             lap times, sectors, speed traps, tyre, weather, air density
 
 and packs everything into data/reference_export.zip, ready to share.
 
 Examples:
-    py -3.12 scripts/export_reference.py                       # default 2025 sessions
+    py -3.12 scripts/export_reference.py --season 2025          # every 2025 qualifying
+    py -3.12 scripts/export_reference.py                        # default 2025 sessions
     py -3.12 scripts/export_reference.py --sessions 2025:Austria:Q 2024:Monza:Q --top 5
+
+Sessions already exported are skipped (use --overwrite to redo them).
 """
 
 from __future__ import annotations
@@ -65,21 +69,36 @@ def air_density(pressure_hpa, temp_c, humidity_pct):
     return p_d / (287.058 * t_k) + p_v / (461.495 * t_k)
 
 
+def session_folder(year: int, round_number: int, location: str, session_name: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9]+", "", str(location)) or "event"
+    return OUT_DIR / f"{year}_{int(round_number):02d}_{slug}_{session_name}"
+
+
 def export_session(year: int, gp: str | int, session_name: str, top: int) -> Path | None:
     import fastf1
 
     session = fastf1.get_session(year, gp, session_name)
     session.load(laps=True, telemetry=True, weather=True, messages=False)
     ev = session.event
-    slug = re.sub(r"[^A-Za-z0-9]+", "", str(ev["Location"])) or "event"
-    folder = OUT_DIR / f"{year}_{int(ev['RoundNumber']):02d}_{slug}_{session_name}"
+    folder = session_folder(year, ev["RoundNumber"], ev["Location"], session_name)
     folder.mkdir(parents=True, exist_ok=True)
+
+    try:  # official corner numbering (FastF1 circuit info)
+        ci = session.get_circuit_info()
+        corners = ci.corners.copy()
+        corners["Letter"] = corners["Letter"].fillna("").astype(str)
+        frame_to_csv(corners, folder / "corners.csv")
+        rotation = float(ci.rotation)
+    except Exception as e:  # not available for every session
+        print(f"  circuit info not available: {e}")
+        rotation = None
 
     results = session.results.sort_values("Position")
     drivers = [d for d in results["Abbreviation"].tolist() if isinstance(d, str)][:top]
     meta = {"year": year, "event": str(ev["EventName"]), "location": str(ev["Location"]),
             "round": int(ev["RoundNumber"]), "session": session_name,
-            "position_units": "X, Y, Z in 1/10 m (FastF1 raw)", "laps": []}
+            "position_units": "X, Y, Z in 1/10 m (FastF1 raw)", "circuit_rotation_deg": rotation,
+            "laps": []}
 
     for drv in drivers:
         laps = session.laps.pick_drivers(drv)
@@ -114,7 +133,11 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--sessions", nargs="*", default=DEFAULT_SESSIONS,
                    metavar="YEAR:EVENT:SESSION", help="event name or round number")
+    p.add_argument("--season", type=int, default=None,
+                   help="export the qualifying of every race of this season")
+    p.add_argument("--session", default="Q", help="session for --season (Q, SQ, R, FP1...)")
     p.add_argument("--top", type=int, default=3, help="fastest lap of the top-N classified drivers")
+    p.add_argument("--overwrite", action="store_true", help="re-export sessions already exported")
     args = p.parse_args()
 
     import fastf1
@@ -123,14 +146,28 @@ def main() -> None:
     fastf1.Cache.enable_cache(str(cache))
     fastf1.set_log_level("WARNING")
 
+    specs = list(args.sessions)
+    if args.season:
+        schedule = fastf1.get_event_schedule(args.season, include_testing=False)
+        specs = [f"{args.season}:{int(r)}:{args.session}" for r in schedule["RoundNumber"] if int(r) > 0]
+        known = {int(r): str(loc) for r, loc in zip(schedule["RoundNumber"], schedule["Location"])}
+    else:
+        known = {}
+
     done = []
-    for spec in args.sessions:
+    for spec in specs:
         try:
             year, gp, sess = spec.split(":")
         except ValueError:
             sys.exit(f"Bad session spec {spec!r}: use YEAR:EVENT:SESSION, e.g. 2025:Austria:Q")
         gp_arg: str | int = int(gp) if gp.isdigit() else gp
-        print(f"{spec}")
+        if isinstance(gp_arg, int) and gp_arg in known and not args.overwrite:
+            existing = session_folder(int(year), gp_arg, known[gp_arg], sess)
+            if (existing / "meta.json").exists() and (existing / "corners.csv").exists():
+                print(f"{spec} ({known[gp_arg]}): already exported, skipped")
+                done.append(existing)
+                continue
+        print(f"{spec}" + (f" ({known[gp_arg]})" if isinstance(gp_arg, int) and gp_arg in known else ""))
         try:
             folder = export_session(int(year), gp_arg, sess, args.top)
         except Exception as e:  # keep going with the other sessions

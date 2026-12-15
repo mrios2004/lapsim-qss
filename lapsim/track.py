@@ -16,6 +16,12 @@ Driven line options (``build_track(..., line=...)``):
   minimum time, so it is slower than the TUM line; useful for tracks that have
   no published line or for a modified layout.
 * ``"centre"``  the centreline (worst case, for comparison).
+* ``"fastf1"``  line rebuilt from real F1 positions (lapsim.f1tracks, after
+  scripts/build_tracks.py). The only option for circuits missing from the TUM
+  database, and for TUM layouts that differ from the current circuit.
+
+If data/tracks_f1/ has data for the circuit, the track also gets the official
+corner numbers and, where the layout matches, the real elevation (grade).
 
 Note: some TUM layouts are older than the current F1 layout (e.g. Catalunya
 includes the final-sector chicane removed in 2023). Check before validating
@@ -35,7 +41,7 @@ from scipy.interpolate import splev, splprep
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "tum"
 TUM_RAW_URL = "https://raw.githubusercontent.com/TUMFTM/racetrack-database/master/{kind}/{name}.csv"
-LINES = ("tum", "mincurv", "centre")
+LINES = ("tum", "mincurv", "centre", "fastf1")
 
 
 @dataclass
@@ -50,6 +56,8 @@ class Track:
     grade: np.ndarray = None  # dz/ds along the driving direction (+ = uphill)
     kappa_raw: np.ndarray = field(default=None, repr=False)  # before curvature filtering
     curvature_sigma_m: float = 0.0
+    official_corners: tuple | None = field(default=None, repr=False)  # (labels, s positions)
+    info: dict = field(default_factory=dict, repr=False)  # notes, e.g. where the line comes from
     line: str = "custom"
     edges: dict | None = field(default=None, repr=False)  # {"left": (x, y), "right": (x, y)}
 
@@ -78,6 +86,7 @@ class Track:
         new.curvature_sigma_m = float(sigma_m)
         new.drs = self.drs.copy()
         new.grade = self.grade.copy()
+        new.info = dict(self.info)
         return new
 
     @property
@@ -216,7 +225,8 @@ def min_curvature_line(x, y, w_right, w_left, half_width: float, iterations: int
 def build_track(name: str, line: str = "tum", ds: float = 2.0,
                 data_dir: str | Path = DATA_DIR, car_width_m: float = 2.0,
                 margin_m: float = 0.5, centre_smoothing: float = 0.25,
-                line_smoothing: float = 0.1, curvature_sigma_m: float = 0.0) -> Track:
+                line_smoothing: float = 0.1, curvature_sigma_m: float = 0.0,
+                attach_f1: bool = True) -> Track:
     """Build a Track from the TUM database.
 
     centre_smoothing / line_smoothing: expected RMS position noise [m] used by
@@ -224,6 +234,10 @@ def build_track(name: str, line: str = "tum", ds: float = 2.0,
     """
     if line not in LINES:
         raise ValueError(f"line must be one of {LINES}")
+    if line == "fastf1":
+        from .f1tracks import build_f1_track
+        track = build_f1_track(name, ds=ds, line_smoothing=line_smoothing)
+        return track.with_curvature_filter(curvature_sigma_m) if curvature_sigma_m > 0 else track
     data_dir = Path(data_dir)
     centre_path = tum_csv_path(name, "tracks", data_dir)
     if not centre_path.exists():
@@ -255,6 +269,9 @@ def build_track(name: str, line: str = "tum", ds: float = 2.0,
     seg = np.hypot(np.diff(np.r_[x, x[0]]), np.diff(np.r_[y, y[0]]))
     s = np.r_[0, np.cumsum(seg)[:-1]]
     track = Track(name=name, s=s, x=x, y=y, kappa=kappa, ds=seg, line=line, edges=edges)
+    if attach_f1:
+        from .f1tracks import attach_f1_data
+        attach_f1_data(track)
     return track.with_curvature_filter(curvature_sigma_m) if curvature_sigma_m > 0 else track
 
 

@@ -15,3 +15,4 @@ cars/private/*
 !cars/private/README.txt
 data/reference/
 data/reference_export.zip
+data/tracks_f1/

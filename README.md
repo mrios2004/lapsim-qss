@@ -25,7 +25,8 @@ uncertainty, not as exact values.
 | Aero map | Aero map mode: ride-height ramp (springs + tyres), wing angles, balance read from the map | **done** |
 | M3 | F1 calibration against FastF1 laps (4 circuits, leave-one-out validation) | **done** |
 | M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | **done** |
-| M5 | Drag polar, downforce sweep, speed-trap validation, race criteria (top speed, tyre energy) | |
+| Tracks | Lines rebuilt from FastF1 positions (all 24 circuits of 2025), official corner labels, real elevation | **done** |
+| M5 | Drag polar, downforce sweep, speed-trap validation, race criteria (top speed, tyre energy) | next |
 | M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
 | M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
 | Later | Pitch under braking/acceleration in the aero map, transient bicycle / four-wheel model, optimal-control lap | |
@@ -35,7 +36,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 40 tests
+py -3.12 -m pytest                                   # 43 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -88,12 +89,13 @@ py -3.12 scripts/run_lap.py --car cars/f1_2025_calibrated.yaml --track Spielberg
 which axle limits the corner). It also saves a track map, the speed trace and
 the full profile as CSV in `outputs/`.
 
-### Validation and calibration against real laps (M3)
+### Real data: tracks, validation and calibration
 
 ```bash
-py -3.12 scripts/export_reference.py        # FastF1 -> data/reference/ (top-3 laps per session)
-py -3.12 scripts/calibrate.py               # fit + leave-one-out -> cars/f1_2025_calibrated.yaml
-py -3.12 scripts/validate_fastf1.py --year 2025 --gp Austria --track Spielberg --car cars/f1_2025_calibrated.yaml
+py -3.12 scripts/export_reference.py --season 2025   # FastF1 -> data/reference/ (top-3 laps per qualifying)
+py -3.12 scripts/build_tracks.py                     # lines, official corners, elevation -> data/tracks_f1/
+py -3.12 scripts/calibrate.py                        # fit + leave-one-out -> cars/f1_2025_calibrated.yaml
+py -3.12 scripts/validate_fastf1.py --reference-dir data/reference/2025_08_Monaco_Q --car cars/f1_2025_calibrated.yaml
 ```
 
 The first two commands need internet access for FastF1 on their first run.
@@ -216,6 +218,75 @@ predictions (fit on three circuits, predict the fourth).
 
 ![Calibrated F1 vs real laps at the Red Bull Ring](docs/img/calibration_spielberg.png)
 
+## Tracks from real positions and official corner numbers
+
+The TUM database lacks eight 2025 circuits: Jeddah, Miami, Imola, Monaco, Baku,
+Singapore, Las Vegas and Lusail. `scripts/build_tracks.py` rebuilds the driven
+line of every exported session from the real F1 positions
+(`lapsim/f1tracks.py`):
+
+1. Fit a periodic smoothing spline through the fastest lap's position samples.
+2. Project all three laps onto it and average their lateral offsets along the lap. The kernel width follows the speed: FastF1 samples positions at about 4 Hz, which means a sample every 6 m in a hairpin and every 22 m at 300 km/h.
+3. Resample; the grade comes from Z.
+
+Projection follows the lap order, so the line does not jump branches where a
+circuit crosses itself (Suzuka's bridge; a test covers it).
+
+Where the circuit is also in the TUM database, the rebuilt line is compared
+with it after alignment:
+
+- **Layout check.** 13 TUM layouts match 2025 (99 % of points within 10 m). Three do not: Melbourne (changed 2022), Catalunya (the old final chicane) and Abu Dhabi (changed 2021), with local deviations of 25–60 m. The default line is TUM's where the layout matches and the rebuilt one elsewhere.
+- **Line accuracy.** On matching circuits the rebuilt line's lap time is mostly within ±1 % of the TUM line's. Suzuka (+4 %) and Austin (+2 %) are worse, because of sparse samples in fast sweeps.
+
+The same data give every circuit:
+
+- **Official corner labels.** The FastF1 corner positions are projected onto the simulated line, so detected corners read `T4` or `T10-T11` instead of `C1, C2…`. Only corners with a speed minimum appear: flat-out corners such as Copse or 130R have none. The detection threshold (minimum speed drop) is a control in the app.
+- **Real elevation (grade).** Spa: 102 m of climb, the Red Bull Ring: 63 m, Monaco: 41 m.
+
+### The calibrated F1 on the whole 2025 season
+
+The calibrated car (fitted on four circuits) was run on all 24 qualifying
+sessions:
+
+- **Prediction error on the 19 dry circuits not used in the fit:** 3.2 % mean absolute lap-time error (median 2.8 %).
+- **Rebuilt lines vs TUM lines:** about the same accuracy (3.1 % vs 3.3 %).
+
+The largest misses are expected for a single medium-downforce, smooth-surface
+car:
+
+- **Monaco** −7 % and **Singapore** −4 %: low grip and walls the model does not know about.
+- **Mexico City** −4 %: very thin air, 0.91 kg/m³.
+- **Lusail** +6 % and **Jeddah** +5 %: very fast sweeps on rebuilt lines.
+
+Circuit-specific downforce (M5) should close part of this.
+
+| Circuit | Line | Real (median top 3) | Simulated | Δ | Note |
+|---|---|---|---|---|---|
+| Melbourne | fastf1 | 1:15.481 | 1:16.894 | +1.9 % |  |
+| Shanghai | tum | 1:30.787 | 1:30.112 | -0.7 % |  |
+| Suzuka | tum | 1:27.027 | 1:24.714 | -2.7 % |  |
+| Sakhir | tum | 1:30.175 | 1:25.552 | -5.1 % |  |
+| Jeddah | fastf1 | 1:27.407 | 1:31.725 | +4.9 % |  |
+| Miami | fastf1 | 1:26.269 | 1:24.276 | -2.3 % |  |
+| Imola | fastf1 | 1:14.704 | 1:14.681 | -0.0 % |  |
+| Monaco | fastf1 | 1:10.063 | 1:05.141 | -7.0 % |  |
+| Catalunya | fastf1 | 1:11.755 | 1:12.436 | +0.9 % |  |
+| Montreal | tum | 1:11.599 | 1:08.508 | -4.3 % |  |
+| Spielberg | tum | 1:04.554 | 1:04.791 | +0.4 % | used in the fit |
+| Silverstone | tum | 1:24.995 | 1:24.324 | -0.8 % | used in the fit |
+| Spa | tum | 1:40.626 | 1:41.460 | +0.8 % | used in the fit |
+| Budapest | tum | 1:14.941 | 1:14.534 | -0.5 % | used in the fit |
+| Zandvoort | tum | 1:08.674 | 1:11.110 | +3.5 % |  |
+| Monza | tum | 1:18.982 | 1:17.212 | -2.2 % |  |
+| Baku | fastf1 | 1:41.322 | 1:39.587 | -1.7 % |  |
+| Singapore | fastf1 | 1:29.340 | 1:25.410 | -4.4 % |  |
+| Austin | tum | 1:33.084 | 1:30.468 | -2.8 % |  |
+| MexicoCity | tum | 1:15.938 | 1:12.647 | -4.3 % |  |
+| SaoPaulo | tum | 1:09.835 | 1:07.033 | -4.0 % |  |
+| LasVegas | fastf1 | 1:48.803 | 1:30.083 | -17.2 % | wet qualifying (excluded) |
+| Lusail | fastf1 | 1:19.495 | 1:24.512 | +6.3 % |  |
+| YasMarina | fastf1 | 1:22.408 | 1:23.828 | +1.7 % |  |
+
 ## Tyre management (M4)
 
 **The question.** In which corners should the driver lift to save the most
@@ -320,5 +391,6 @@ are less certain than the F1 ones.
 ## Data and references
 
 - TUMFTM/racetrack-database (LGPL-3.0): track centrelines, widths and racing lines. It is downloaded by `scripts/fetch_tracks.py` and not redistributed in this repo.
+- FastF1 / F1 live timing: reference laps, positions, official corner positions and weather. Everything derived from them (`data/reference/`, `data/tracks_f1/`) is generated locally and kept out of the repo.
 - TUMFTM/laptime-simulation: reference QSS implementation in Python.
 - FastF1: F1 timing and telemetry used for validation.

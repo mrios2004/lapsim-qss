@@ -20,13 +20,16 @@ from plotly.subplots import make_subplots
 from lapsim import build_track, load_car, simulate_lap
 from lapsim.analysis import compare_corners, delta_time
 from lapsim.datasets import TRACKS, fetch_track, is_downloaded
+from lapsim.f1tracks import available_f1_tracks, default_line, load_meta
 from lapsim.plots import format_lap_time
 from lapsim.tyre_energy import WHEELS, energy_by_corner, lift_sensitivity, tyre_energy
 from lapsim.setup import apply_setup, car_to_yaml, current_setup, setup_changes, setup_params
 
 ROOT = Path(__file__).resolve().parent
 CARS_DIR = ROOT / "cars"
-LINES = {"TUM racing line": "tum", "Minimum curvature (own)": "mincurv", "Centreline": "centre"}
+LINES = {"TUM racing line": "tum", "Minimum curvature (own)": "mincurv", "Centreline": "centre",
+         "Rebuilt from FastF1 positions": "fastf1"}
+LINE_NAMES = {v: k for k, v in LINES.items()}
 BASE_COLOR, SETUP_COLOR = "#8a8f98", "#e8590c"
 
 st.set_page_config(page_title="lapsim-qss", page_icon="🏁", layout="wide")
@@ -36,11 +39,11 @@ st.set_page_config(page_title="lapsim-qss", page_icon="🏁", layout="wide")
 
 @st.cache_data(show_spinner="Re-simulating the lap with a lift in each corner...")
 def lift_table(car_path: str, setup_items: tuple, track_name: str, line: str, zones: tuple,
-               ers_on: bool, dv: float):
+               ers_on: bool, dv: float, prominence: float):
     car = apply_setup(get_car(car_path), dict(setup_items))
     trk = get_track(track_name, line)
     trk.set_drs_zones(list(zones))
-    rows, _ = lift_sensitivity(car, trk, dv_kph=dv, ers=ers_on)
+    rows, _ = lift_sensitivity(car, trk, dv_kph=dv, ers=ers_on, prominence_kph=prominence)
     return rows
 
 @st.cache_data(show_spinner=False)
@@ -78,14 +81,33 @@ car_label = st.sidebar.selectbox("Car", list(cars), index=car_index)
 car_path = cars[car_label]
 base_car = get_car(str(car_path))
 
-qp_track = st.query_params.get("track")
-default_track = TRACKS.index(qp_track if qp_track in TRACKS else "Silverstone")
-track_name = st.sidebar.selectbox(
-    "Track", TRACKS, index=default_track,
-    format_func=lambda n: n if is_downloaded(n) else f"{n} (not downloaded)")
-line_label = st.sidebar.radio("Driven line", list(LINES), horizontal=False)
+f1_tracks = set(available_f1_tracks())
+all_tracks = sorted(set(TRACKS) | f1_tracks)
 
-if not is_downloaded(track_name):
+
+def track_label(n: str) -> str:
+    if n not in TRACKS:
+        return f"{n} (FastF1 line)"
+    if not is_downloaded(n) and n not in f1_tracks:
+        return f"{n} (not downloaded)"
+    return n
+
+
+qp_track = st.query_params.get("track")
+default_track = all_tracks.index(qp_track if qp_track in all_tracks else "Silverstone")
+track_name = st.sidebar.selectbox("Track", all_tracks, index=default_track, format_func=track_label)
+
+line_options = []
+if track_name in TRACKS:
+    line_options += ["tum", "mincurv", "centre"]
+if track_name in f1_tracks:
+    line_options.append("fastf1")
+preferred = default_line(track_name)
+line = st.sidebar.radio("Driven line", line_options, format_func=lambda v: LINE_NAMES[v],
+                        index=line_options.index(preferred) if preferred in line_options else 0,
+                        key=f"line:{track_name}")
+
+if line != "fastf1" and not is_downloaded(track_name):
     st.sidebar.warning("Track data not downloaded yet (TUM racetrack-database, LGPL-3.0).")
     if st.sidebar.button(f"Download {track_name}", type="primary"):
         with st.spinner("Downloading..."):
@@ -95,9 +117,9 @@ if not is_downloaded(track_name):
     st.stop()
 
 try:
-    track = get_track(track_name, LINES[line_label])
+    track = get_track(track_name, line)
 except FileNotFoundError as e:
-    st.error(f"{e}. Try the minimum-curvature line instead.")
+    st.error(str(e))
     st.stop()
 
 # Options
@@ -106,7 +128,7 @@ ers_on = st.sidebar.toggle("ERS deployment", value=has_ers, disabled=not has_ers
                            help="Hybrid power. Energy use is reported against the per-lap limit.")
 
 st.sidebar.markdown("**DRS zones** (distance along the lap, m)")
-drs_key = f"drs:{track_name}:{LINES[line_label]}"
+drs_key = f"drs:{track_name}:{line}"
 drs_df = st.sidebar.data_editor(
     pd.DataFrame({"start_m": pd.Series(dtype=float), "end_m": pd.Series(dtype=float)}),
     num_rows="dynamic", key=drs_key, width="stretch",
@@ -118,6 +140,12 @@ drs_df = st.sidebar.data_editor(
     })
 zones = [(float(r.start_m) / track.length, float(r.end_m) / track.length)
          for r in drs_df.dropna().itertuples()]
+
+with st.sidebar.expander("Analysis"):
+    prominence = st.number_input(
+        "Corner detection: min speed drop [km/h]", 2.0, 30.0, 8.0, 1.0,
+        help="A corner is a local speed minimum at least this much below its surroundings. "
+             "Lower = more corners (fast sweeps appear); flat-out corners never appear.")
 
 # Setup controls, built from lapsim.setup.setup_params(car)
 st.sidebar.divider()
@@ -170,10 +198,21 @@ aero_note = ""
 if is_map:
     aero_note = (" · aero map: " + base_car.aero.map.name
                  + (" (synthetic)" if base_car.aero.map.synthetic and "ynthetic" not in base_car.aero.map.name else ""))
-st.caption(f"{LINES[line_label]} line, {track.length:.0f} m · "
+line_note = {"fastf1": "line rebuilt from 2025 FastF1 positions",
+             "tum": "TUM racing line"}.get(line, f"{LINE_NAMES[line].lower()}")
+st.caption(f"{line_note}, {track.length:.0f} m"
+           + (f" · elevation {track.info['elevation_range_m']:.0f} m" if "elevation_range_m" in track.info else "")
+           + " · "
            f"{len(zones)} DRS zone(s) · QSS model, "
            f"{'calibrated against FastF1 laps (M3)' if 'calibrated' in car_path.stem else 'parameters uncalibrated'}"
            f"{aero_note}")
+if line == "fastf1":
+    st.info("This line was rebuilt from the real F1 positions (three laps averaged). On circuits "
+            "where both exist it gives lap times within about 1 % of the TUM line, with a few "
+            "corners off by more; read small differences with care.")
+elif line == "tum" and track.info.get("tum_layout_matches") is False:
+    st.warning("The TUM layout of this circuit differs from the 2025 one (changed corners). "
+               "Use 'Rebuilt from FastF1 positions' for the current layout.")
 if is_map:
     v_out = new_car.aero.ramp.first_speed_outside()
     if v_out is not None and v_out < new.v.max():
@@ -265,7 +304,7 @@ with tab_map:
     st.plotly_chart(fmap, width="stretch")
 
 with tab_corners:
-    rows = compare_corners(base, new, track.kappa)
+    rows = compare_corners(base, new, track.kappa, prominence)
     if rows:
         df = pd.DataFrame(rows).drop(columns=["segment_m"])
         df.columns = ["Corner", "Distance [m]", "Direction", "Min speed base [km/h]",
@@ -275,9 +314,11 @@ with tab_corners:
                                     "Δv [km/h]": st.column_config.NumberColumn(format="%+.1f")})
         st.caption("Each corner owns the track from the midpoint with the previous corner to "
                    "the midpoint with the next one (braking + corner + exit), so the Δt "
-                   "column adds up to the lap-time delta. Corners are numbered from the TUM "
-                   "start point, not with the official turn numbers. Limiting axle = the "
-                   "axle that saturates first at the corner speed limit (baseline).")
+                   "column adds up to the lap-time delta. Only corners with a speed minimum "
+                   "are listed (flat-out corners have none). Labels are the official turn "
+                   "numbers when the FastF1 data were built (T10-T11 = one braking zone "
+                   "covering both turns), otherwise C1, C2... from the track start. Limiting "
+                   "axle = the axle that saturates first at the corner speed limit (baseline).")
     else:
         st.write("No corners detected.")
 
@@ -323,7 +364,7 @@ with tab_tyre:
         fe.update_layout(height=480, margin=dict(t=10, b=10, l=10, r=10))
         st.plotly_chart(fe, width="stretch")
     with right:
-        by_corner = energy_by_corner(new, e_new)
+        by_corner = energy_by_corner(new, e_new, prominence)
         if by_corner:
             names = [r["corner"] for r in by_corner]
             fb = go.Figure()
@@ -348,8 +389,8 @@ with tab_tyre:
         st.session_state["lift_requested"] = True
     if st.session_state.get("lift_requested"):
         setup_items = tuple(sorted(setup.items()))
-        lifts = lift_table(str(car_path), setup_items, track_name, LINES[line_label],
-                           tuple(zones), ers_on, float(dv))
+        lifts = lift_table(str(car_path), setup_items, track_name, line,
+                           tuple(zones), ers_on, float(dv), float(prominence))
         focus = {"Both axles": "total", "Front axle": "front", "Rear axle": "rear"}[axle_focus]
         lifts = sorted(lifts, key=lambda r: r.per_tenth(focus), reverse=True)
         best = lifts[0]
@@ -381,8 +422,7 @@ with tab_tyre:
         fs.update_layout(height=380, margin=dict(t=20, b=40), xaxis_title="Lap time lost [s]",
                          yaxis_title="Tyre energy saved [kJ]")
         st.plotly_chart(fs, width="stretch")
-        st.caption("Top-left is best: much energy for little time. Corners are numbered from "
-                   "the TUM start point, not with the official turn numbers.")
+        st.caption("Top-left is best: much energy for little time.")
 
 with tab_aero:
     v_axis = np.arange(0, max(base.v.max(), new.v.max()) + 1, 1.0)

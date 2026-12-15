@@ -18,12 +18,65 @@ class Corner:
     v_min_kph: float
     limiting_axle: str
     direction: str  # "left" / "right"
+    label: str = ""  # official turn(s), e.g. "T4" or "T10-T11"; "C<n>" if unknown
+
+    def __post_init__(self):
+        if not self.label:
+            self.label = f"C{self.number}"
+
+
+def corner_arc(result: LapResult, apex_index: int, threshold: float = 0.6,
+               search_m: float = 50.0) -> np.ndarray:
+    """Indices of a corner's arc: contiguous points around the curvature peak
+    near the apex where |curvature| >= threshold x peak."""
+    kappa = np.abs(result.extras.get("kappa", result.ay / np.maximum(result.v**2, 1e-6)))
+    n = len(kappa)
+    ds = float(np.median(np.diff(result.s)))
+    w = int(search_m / ds)
+    window = np.arange(apex_index - w, apex_index + w + 1) % n
+    peak = int(window[np.argmax(kappa[window])])
+    level = threshold * kappa[peak]
+    lo = peak
+    while kappa[(lo - 1) % n] >= level and (peak - lo) < n // 4:
+        lo -= 1
+    hi = peak
+    while kappa[(hi + 1) % n] >= level and (hi - peak) < n // 4:
+        hi += 1
+    return np.arange(lo, hi + 1) % n
+
+
+def official_label(result: LapResult, corner: "Corner", margin_m: float = 25.0,
+                   nearest_m: float = 150.0) -> str | None:
+    """Official turn label(s) for a detected corner, from the FastF1 corner
+    positions projected on the track: every official turn inside the corner's
+    arc (+ margin) -> "T10-T11"; none inside -> the nearest within nearest_m."""
+    oc = result.extras.get("official_corners")
+    if not oc:
+        return None
+    labels, s_off = oc
+    s_off = np.asarray(s_off, dtype=float)
+    length = float(result.s[-1] + np.median(np.diff(result.s)))
+    arc = corner_arc(result, corner.index)
+    s_lo = float(result.s[arc[0]]) - margin_m
+    span = float((result.s[arc[-1]] - result.s[arc[0]]) % length) + 2 * margin_m
+    rel = (s_off - s_lo) % length
+    inside = np.flatnonzero(rel <= span)
+    if len(inside):
+        inside = inside[np.argsort(rel[inside])]
+        first, last = labels[inside[0]], labels[inside[-1]]
+        return f"T{first}" if first == last else f"T{first}-T{last}"
+    d = np.abs((s_off - corner.s + length / 2) % length - length / 2)
+    k = int(np.argmin(d))
+    return f"T{labels[k]}" if d[k] <= nearest_m else None
 
 
 def find_corners(result: LapResult, curvature: np.ndarray, prominence_kph: float = 8.0,
                  min_separation_m: float = 60.0) -> list[Corner]:
-    """Corners = local speed minima with a given prominence, numbered from the
-    start line. The prominence filter drops small lifts in fast sweeps."""
+    """Corners = local speed minima with a given prominence (km/h), numbered
+    from the start of the track. The prominence filter drops small lifts in
+    fast sweeps; flat-out corners have no speed minimum and are not listed.
+    When official corner positions are available (lapsim.f1tracks), each corner
+    is labelled with the official turn number(s) it covers."""
     ds = float(np.median(np.diff(result.s)))
     # Pad circularly so a minimum near the start/finish line is not lost.
     n = len(result.v)
@@ -41,6 +94,8 @@ def find_corners(result: LapResult, curvature: np.ndarray, prominence_kph: float
         corners.append(Corner(number=k, index=i, s=float(result.s[i]),
                               v_min_kph=float(result.v_kph[i]), limiting_axle=str(axle),
                               direction="left" if curvature[i] > 0 else "right"))
+    for c in corners:
+        c.label = official_label(result, c) or c.label
     return corners
 
 
@@ -73,7 +128,7 @@ def delta_time(base: LapResult, new: LapResult) -> np.ndarray:
 
 
 def compare_corners(base: LapResult, new: LapResult, curvature: np.ndarray,
-                    prominence_kph: float = 8.0) -> list[dict]:
+                    prominence_kph: float = 8.0) -> list[dict]:  # noqa: D417
     """Per-corner comparison on the same track.
 
     Corners come from the baseline lap. Each corner owns the stretch of track
@@ -103,7 +158,7 @@ def compare_corners(base: LapResult, new: LapResult, curvature: np.ndarray,
     rows = []
     for c, i0, i1 in zip(corners, starts, bounds):
         rows.append({
-            "corner": f"C{c.number}",
+            "corner": c.label,
             "s_m": round(c.s),
             "direction": c.direction,
             "v_min_base_kph": round(c.v_min_kph, 1),
