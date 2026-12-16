@@ -6,7 +6,7 @@ YAML file per car: `cars/f1_2025.yaml`, `cars/f2_2024.yaml`, ...
 The goal is a performance-engineering tool rather than a lap-time number:
 
 - **Tyre management:** which corners the driver should lift in to save the most tyre energy for the least lap time ([M4](#tyre-management-m4)).
-- **Optimum downforce per circuit:** a sweep of downforce levels along a fitted drag polar, separating the time gained in corners from the time lost on straights *(planned, M5)*.
+- **Optimum downforce per circuit:** a sweep of downforce levels along a drag polar, separating the time gained in corners from the time lost on straights, plus the best aero balance ([M5](#optimum-downforce-and-aero-balance-m5)).
 
 Results are model outputs. They should be read as sensitivities with
 uncertainty, not as exact values.
@@ -26,7 +26,7 @@ uncertainty, not as exact values.
 | M3 | F1 calibration against FastF1 laps (4 circuits, leave-one-out validation) | **done** |
 | M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | **done** |
 | Tracks | Lines rebuilt from FastF1 positions (all 24 circuits of 2025), official corner labels, real elevation | **done** |
-| M5 | Drag polar, downforce sweep, speed-trap validation, race criteria (top speed, tyre energy) | next |
+| M5 | Drag polar, downforce sweep and aero balance per circuit, race criteria (top speed, tyre energy) | **done** (polar estimated; fitting it to real data is next) |
 | M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
 | M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
 | Later | Pitch under braking/acceleration in the aero map, transient bicycle / four-wheel model, optimal-control lap | |
@@ -36,7 +36,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 43 tests
+py -3.12 -m pytest                                   # 49 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -69,6 +69,7 @@ Every change is compared with the baseline car file. The app shows:
 - a track map coloured by speed, or by speed change;
 - a per-corner table, whose Δt values add up to the lap delta, with the axle that limits each corner;
 - tyre energy per wheel, a map of where the tyres slide, energy per corner and axle, and the lift ranking: where the driver should lift to save the most tyre energy for the least time (M4);
+- the optimum downforce level and aero balance for the circuit, with the corner/straight trade-off, top speed and tyre energy at every level. One button applies the optimum to the setup (M5);
 - ride heights, downforce, aero balance and L/D vs speed. A warning appears when the setup takes the car outside the aero map (too low or too soft).
 
 The modified setup can be downloaded as a new car YAML.
@@ -83,6 +84,8 @@ reuse them unchanged.
 ```bash
 py -3.12 scripts/run_lap.py --car cars/f1_2025.yaml --track Silverstone --compare cars/f2_2024.yaml
 py -3.12 scripts/run_lap.py --car cars/f1_2025_calibrated.yaml --track Spielberg --lift 5   # tyre energy + lift ranking
+py -3.12 scripts/aero_sweep.py --car cars/f1_2025_calibrated.yaml --track Monza           # optimum downforce + balance
+py -3.12 scripts/aero_sweep.py --car cars/f1_2025_calibrated.yaml --track all --no-balance
 ```
 
 `run_lap.py` prints lap time, top speed and a corner table (minimum speed and
@@ -341,6 +344,68 @@ drive and traction-limited on corner exits. Use it to *rank* corners and setups.
 Validating it against per-wheel slip and force telemetry (e.g. Assetto Corsa
 Competizione) is a possible next step.
 
+## Optimum downforce and aero balance (M5)
+
+**The polar.** For a constant-aero car, more downforce must cost drag, or the
+answer is always "maximum". The car file now has a drag polar,
+`CdA = CdA0 + k·ClA²`; `cda_m2` follows `cla_m2`, and the app hides the CdA
+control. For the calibrated F1 the polar passes through the calibrated point
+(ClA 8.36, CdA 1.44) with a marginal efficiency `dClA/dCdA = 4`. That slope is
+an **estimate** (tagged `[est]`), and the optimum of each circuit depends on it.
+Fitting the polar to the downforce the teams actually ran at each 2025 circuit
+is the next step.
+
+**Sweep.** `lapsim/aero_opt.py` re-simulates the lap at 13 levels between 0.6×
+and 1.4× the car's ClA, re-optimising the ERS each time since top speed
+changes. Each lap is split into time on the straights (full throttle, radius
+above 500 m) and time in the corners (everything else): downforce buys corner
+time and costs straight-line time, and the optimum is where the two balance.
+Top speed and tyre energy (M4) are reported at each level, because a race setup
+trades them against lap time. For aero-map cars (the F2) both wing angles move
+together and the map gives downforce, drag and balance; no polar is needed.
+
+**Balance.** At the optimum level the front share of downforce is swept from 36
+to 50 % (map cars: the front wing angle).
+
+The calibrated F1 across the 2025 calendar (dry circuits):
+
+| Circuit | Optimum ClA | vs calibrated (8.36) | Top speed at optimum | Best balance | Gain vs calibrated setup |
+|---|---|---|---|---|---|
+| Monza | 6.71 | -20 % | 338 km/h | 41.2 % front | 1.01 s |
+| Spa | 7.59 | -9 % | 315 km/h | 41.2 % front | 0.44 s |
+| Miami | 8.04 | -4 % | 325 km/h | 39.5 % front | 0.13 s |
+| Melbourne | 8.14 | -3 % | 307 km/h | 39.5 % front | 0.11 s |
+| Jeddah | 8.14 | -3 % | 306 km/h | 41.2 % front | 0.06 s |
+| Suzuka | 8.22 | -2 % | 310 km/h | 39.5 % front | 0.16 s |
+| Silverstone | 8.28 | -1 % | 307 km/h | 39.5 % front | 0.30 s |
+| Spielberg | 8.55 | +2 % | 309 km/h | 41.2 % front | 0.08 s |
+| Imola | 8.61 | +3 % | 307 km/h | 41.2 % front | 0.04 s |
+| Montreal | 8.91 | +7 % | 301 km/h | 39.5 % front | 0.15 s |
+| SaoPaulo | 8.92 | +7 % | 312 km/h | 39.5 % front | 0.13 s |
+| MexicoCity | 9.37 | +12 % | 304 km/h | 39.5 % front | 0.28 s |
+| Sakhir | 9.43 | +13 % | 289 km/h | 39.5 % front | 0.38 s |
+| YasMarina | 9.52 | +14 % | 291 km/h | 39.5 % front | 0.34 s |
+| Baku | 9.55 | +14 % | 289 km/h | 37.8 % front | 0.26 s |
+| Austin | 9.60 | +15 % | 289 km/h | 39.5 % front | 0.60 s |
+| Shanghai | 9.85 | +18 % | 288 km/h | 39.5 % front | 0.50 s |
+| Lusail | 9.87 | +18 % | 280 km/h | 39.5 % front | 0.97 s |
+| Catalunya | 9.88 | +18 % | 289 km/h | 39.5 % front | 0.56 s |
+| Zandvoort | 10.25 | +23 % | 291 km/h | 39.5 % front | 0.80 s |
+| Singapore | 10.83 | +30 % | 273 km/h | 39.5 % front | 1.45 s |
+| Budapest | 11.02 | +32 % | 271 km/h | 39.5 % front | 1.79 s |
+| Monaco | 11.70 (max) | +40 % | 272 km/h | 39.5 % front | 2.33 s |
+
+The ranking is what a race engineer would expect: Monza and Spa at the low end;
+Monaco, Budapest and Singapore at the top (Monaco wants more than the range
+offers). The balance moves rearward (38–40 %) on most circuits, because the car
+is often rear-limited. Two cases look off. Baku comes out at medium-high
+downforce, while teams run it low because of the 2 km straight; the model has no
+slipstream or race criteria in the lap time. Imola and Jeddah barely move from
+the calibrated level. With the polar fitted to real data, comparing these
+optima with what teams actually ran becomes the validation.
+
+![Downforce tab](docs/img/app_downforce.png)
+
 ## Current numbers (uncalibrated parameters)
 
 For the calibrated F1 see the calibration report; at Silverstone it gives 1:24.6
@@ -385,6 +450,7 @@ are less certain than the F1 ones.
 - Roll-stiffness distribution is a single number (LLTD). Roll centres, anti-roll geometry and camber are lumped into it. There is no shift time.
 - The aero map ignores pitch, roll and yaw: ride heights come from downforce only, not from braking dive or cornering roll.
 - F1 ERS is applied at full power whenever it helps. The deployed energy is reported against the 4 MJ energy-store limit; MGU-H → MGU-K energy, which is unlimited, is not modelled.
+- The drag polar of the F1 is an estimate (marginal efficiency 4 at the calibrated point); the optimum downforce of each circuit depends on it. The gearing is not re-optimised with the downforce level.
 - Tyre energy is a sliding-energy proxy: wear also depends on temperature, compound and surface, and the slip curve parameters are estimates.
 - The calibration uses four qualifying sessions of one season. With more circuits (especially low-downforce ones such as Monza) ClA and grip would separate better.
 

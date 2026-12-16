@@ -24,6 +24,12 @@ aero:
   cla_m2: 5.5                  # [est] medium-high downforce (Barcelona-type)
   cda_m2: 1.35                 # [est]
   balance_front: 0.42          # [est] fraction of downforce on the front axle
+  # Drag polar: CdA = cda0 + k ClA^2 (cda_m2 above is then derived from it).
+  # [est] chosen so that at ClA 5.5 the CdA is 1.35 and the marginal efficiency
+  # dClA/dCdA is 4 (each extra m^2 of downforce costs 0.25 m^2 of drag).
+  polar:
+    cda0_m2: 0.6625
+    k_per_m2: 0.022727
   air_density_kgm3: 1.20
   drs:
     cla_factor: 0.90           # [est] downforce kept with DRS open

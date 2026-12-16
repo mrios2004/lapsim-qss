@@ -22,6 +22,7 @@ from lapsim.analysis import compare_corners, delta_time
 from lapsim.datasets import TRACKS, fetch_track, is_downloaded
 from lapsim.f1tracks import available_f1_tracks, default_line, load_meta
 from lapsim.plots import format_lap_time
+from lapsim.aero_opt import sweep as aero_sweep
 from lapsim.tyre_energy import WHEELS, energy_by_corner, lift_sensitivity, tyre_energy
 from lapsim.setup import apply_setup, car_to_yaml, current_setup, setup_changes, setup_params
 
@@ -45,6 +46,15 @@ def lift_table(car_path: str, setup_items: tuple, track_name: str, line: str, zo
     trk.set_drs_zones(list(zones))
     rows, _ = lift_sensitivity(car, trk, dv_kph=dv, ers=ers_on, prominence_kph=prominence)
     return rows
+
+@st.cache_data(show_spinner="Simulating every downforce level...")
+def downforce_table(car_path: str, setup_items: tuple, track_name: str, line: str, zones: tuple,
+                    ers_on: bool, n_levels: int, balance: bool):
+    car = apply_setup(get_car(car_path), dict(setup_items))
+    trk = get_track(track_name, line)
+    trk.set_drs_zones(list(zones))
+    return aero_sweep(car, trk, n_levels=n_levels, ers=ers_on, optimise_balance=balance)
+
 
 @st.cache_data(show_spinner=False)
 def get_car(path: str):
@@ -249,8 +259,9 @@ else:
 
 # ------------------------------------------------------------------------ tabs
 
-tab_trace, tab_map, tab_corners, tab_tyre, tab_aero, tab_file = st.tabs(
-    ["Speed trace", "Track map", "Corners", "Tyre energy", "Aero vs speed", "Setup file"])
+tab_trace, tab_map, tab_corners, tab_tyre, tab_df, tab_aero, tab_file = st.tabs(
+    ["Speed trace", "Track map", "Corners", "Tyre energy", "Downforce", "Aero vs speed",
+     "Setup file"])
 
 with tab_trace:
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04,
@@ -423,6 +434,102 @@ with tab_tyre:
                          yaxis_title="Tyre energy saved [kJ]")
         st.plotly_chart(fs, width="stretch")
         st.caption("Top-left is best: much energy for little time.")
+
+with tab_df:
+    st.markdown("Optimum downforce for this circuit: the lap is re-simulated at each level, "
+                "starting from the current setup. "
+                + ("Both wings move together across their ranges; downforce, drag and balance "
+                   "come from the aero map." if is_map else
+                   "Drag follows the car's drag polar, CdA = CdA0 + k·ClA²."))
+    sweep_ok = is_map or new_car.aero.has_polar
+    if not sweep_ok:
+        st.warning("This car file has no drag polar (`aero.polar`), so more downforce would cost "
+                   "no drag and the sweep would always pick the maximum.")
+    c1, c2, c3 = st.columns([1, 1, 1])
+    n_levels = c1.slider("Levels to simulate", 7, 21, 13, 2, key="df_levels")
+    opt_bal = c2.checkbox("Also optimise the aero balance", value=True, key="df_balance")
+    if c3.button("Find optimum downforce", type="primary", disabled=not sweep_ok):
+        st.session_state["df_requested"] = True
+    if sweep_ok and st.session_state.get("df_requested"):
+        res = downforce_table(str(car_path), tuple(sorted(setup.items())), track_name, line,
+                              tuple(zones), ers_on, int(n_levels), bool(opt_bal))
+        best = res.best_balance or res.best_level
+        limit = (" This is the top of the range: the car wants **as much downforce as it can "
+                 "make** here." if res.at_upper_limit else
+                 " This is the bottom of the range: the car wants **as little downforce as "
+                 "possible** here." if res.at_lower_limit else "")
+        cur = res.baseline
+        st.success(f"Optimum level: **{res.best_value:.2f} {res.unit}** "
+                   f"({res.best_level.label}).{limit} "
+                   + (f"Best balance there: **{best.label}**. " if res.best_balance else "")
+                   + f"Lap **{best.lap_time:.3f} s**, **{abs(cur.lap_time - best.lap_time):.3f} s "
+                   f"{'faster' if best.lap_time <= cur.lap_time else 'slower'}** than the current "
+                   f"setup; top speed {best.v_max_kph:.0f} km/h "
+                   f"({best.v_max_kph - cur.v_max_kph:+.0f}), tyre energy {best.tyre_kj:.0f} kJ "
+                   f"({best.tyre_kj - cur.tyre_kj:+.0f}).")
+
+        def apply_best():
+            for path, value in res.best_setup.items():
+                prm = next((p for p in setup_params(base_car) if p.path == path), None)
+                if prm is None:
+                    continue
+                shown = round(value * prm.display_scale / (prm.step * prm.display_scale)) \
+                    * prm.step * prm.display_scale
+                lo = min(prm.min, baseline_values[path]) * prm.display_scale
+                hi = max(prm.max, baseline_values[path]) * prm.display_scale
+                st.session_state[key_prefix + path] = float(min(max(shown, lo), hi))
+            st.session_state["df_requested"] = False
+
+        st.button("Apply this optimum to the setup", on_click=apply_best)
+
+        xs = [p.value for p in res.levels]
+        fl = make_subplots(rows=1, cols=3, horizontal_spacing=0.07,
+                           subplot_titles=("Lap time [s]", "Time vs current setup [s]",
+                                           "Top speed [km/h] and tyre energy [kJ]"),
+                           specs=[[{}, {}, {"secondary_y": True}]])
+        fl.add_trace(go.Scatter(x=xs, y=[p.lap_time for p in res.levels], mode="lines+markers",
+                                name="Lap time", line=dict(color=SETUP_COLOR)), row=1, col=1)
+        fl.add_vline(x=res.best_value, line=dict(color="#666666", dash="dash"), row=1, col=1)
+        fl.add_trace(go.Scatter(x=[cur.value], y=[cur.lap_time], mode="markers", name="Current",
+                                marker=dict(color=BASE_COLOR, size=11, symbol="diamond")),
+                     row=1, col=1)
+        fl.add_trace(go.Scatter(x=xs, y=[p.t_corners - cur.t_corners for p in res.levels],
+                                mode="lines+markers", name="In corners",
+                                line=dict(color="#4c6ef5")), row=1, col=2)
+        fl.add_trace(go.Scatter(x=xs, y=[p.t_straights - cur.t_straights for p in res.levels],
+                                mode="lines+markers", name="On straights",
+                                line=dict(color="#e03131")), row=1, col=2)
+        fl.add_hline(y=0, line=dict(color="#999999", width=1), row=1, col=2)
+        fl.add_trace(go.Scatter(x=xs, y=[p.v_max_kph for p in res.levels], mode="lines+markers",
+                                name="Top speed", line=dict(color="#4c6ef5")), row=1, col=3)
+        fl.add_trace(go.Scatter(x=xs, y=[p.tyre_kj for p in res.levels], mode="lines+markers",
+                                name="Tyre energy", line=dict(color="#2b8a3e", dash="dot")),
+                     row=1, col=3, secondary_y=True)
+        for col in (1, 2, 3):
+            fl.update_xaxes(title_text=res.unit, row=1, col=col)
+        fl.update_layout(height=430, margin=dict(t=40, b=40),
+                         legend=dict(orientation="h", y=-0.25))
+        st.plotly_chart(fl, width="stretch")
+        st.caption("Middle: downforce buys time in the corners and costs time on the straights "
+                   "(full throttle, radius above 500 m); the optimum is where they balance. "
+                   "Right: what a race setup trades against lap time: top speed to attack or "
+                   "defend, and tyre energy (less sliding with more downforce).")
+        if res.balance:
+            fb2 = go.Figure(go.Scatter(x=[100 * p.balance_front for p in res.balance],
+                                       y=[p.lap_time for p in res.balance], mode="lines+markers",
+                                       text=[p.label for p in res.balance],
+                                       line=dict(color=SETUP_COLOR)))
+            fb2.update_layout(height=320, margin=dict(t=30, b=40),
+                              title="Aero balance at the optimum level",
+                              xaxis_title="Front share of downforce at 200 km/h [%]",
+                              yaxis_title="Lap time [s]")
+            st.plotly_chart(fb2, width="stretch")
+        st.dataframe(pd.DataFrame([{
+            "Level": p.label, "Lap [s]": round(p.lap_time, 3),
+            "Straights [s]": round(p.t_straights, 3), "Corners [s]": round(p.t_corners, 3),
+            "Top speed [km/h]": round(p.v_max_kph, 1), "Tyre energy [kJ]": round(p.tyre_kj),
+            "Balance [% front]": round(100 * p.balance_front, 1)} for p in res.levels]),
+            hide_index=True, width="stretch")
 
 with tab_aero:
     v_axis = np.arange(0, max(base.v.max(), new.v.max()) + 1, 1.0)

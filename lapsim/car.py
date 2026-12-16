@@ -58,6 +58,14 @@ class Aero:
     front_wing_deg: float | None = None
     rear_wing_deg: float | None = None
     ramp: AeroRamp | None = None  # computed by finalize_car() in map mode
+    # Drag polar (constant model): CdA = polar_cda0_m2 + polar_k * ClA^2. When set,
+    # cda_m2 is derived from cla_m2, so changing the downforce level costs drag.
+    polar_cda0_m2: float | None = None
+    polar_k: float | None = None
+
+    @property
+    def has_polar(self) -> bool:
+        return self.model == "constant" and self.polar_cda0_m2 is not None and self.polar_k is not None
 
 
 @dataclass(frozen=True)
@@ -174,6 +182,8 @@ def load_car(path: str | Path) -> Car:
         model=model, map_file=map_file, map=aero_map,
         front_wing_deg=_opt_float(a.get("front_wing_deg")),
         rear_wing_deg=_opt_float(a.get("rear_wing_deg")),
+        polar_cda0_m2=_opt_float((a.get("polar") or {}).get("cda0_m2")),
+        polar_k=_opt_float((a.get("polar") or {}).get("k_per_m2")),
     )
 
     s = raw.get("suspension") or {}
@@ -231,6 +241,9 @@ def finalize_car(car: Car) -> Car:
     """Validate and, in aero map mode, compute the ride-height ramp. Call after
     any change to a Car (lapsim.setup.apply_setup does it)."""
     _validate(car)
+    if car.aero.has_polar:
+        cda = car.aero.polar_cda0_m2 + car.aero.polar_k * car.aero.cla_m2**2
+        car = replace(car, aero=replace(car.aero, cda_m2=float(cda)))
     if car.aero.model != "map":
         return car
     s = car.suspension

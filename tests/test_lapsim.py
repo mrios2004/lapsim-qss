@@ -608,3 +608,75 @@ def test_line_rebuilt_from_fastf1_matches_tum(f1):
     assert rebuilt.length == pytest.approx(tum.length, rel=0.01)
     assert np.ptp(z) == pytest.approx(63, abs=8)  # Red Bull Ring elevation
     assert simulate_lap(f1, rebuilt).lap_time == pytest.approx(simulate_lap(f1, tum).lap_time, rel=0.015)
+
+
+# ------------------------------------------------------- M5: downforce and balance
+
+def test_drag_polar_follows_downforce(f1):
+    from lapsim.setup import apply_setup, setup_params
+    assert f1.aero.has_polar
+    assert f1.aero.cda_m2 == pytest.approx(f1.aero.polar_cda0_m2 + f1.aero.polar_k * f1.aero.cla_m2**2)
+    more = apply_setup(f1, {"aero.cla_m2": f1.aero.cla_m2 * 1.2})
+    assert more.aero.cda_m2 > f1.aero.cda_m2
+    assert "aero.cda_m2" not in {p.path for p in setup_params(f1)}  # derived, not a control
+
+
+def _straight_heavy():
+    return from_curvature(np.r_[np.full(80, 1 / 40.0), np.zeros(1500), np.full(80, 1 / 40.0),
+                                np.zeros(1500)], 2.0)
+
+
+def _twisty():
+    bits = []
+    for r in (25, -30, 35, -28, 22, -40, 30, -26):
+        bits += [np.full(40, 1 / r), np.zeros(120)]
+    return from_curvature(np.concatenate(bits), 2.0)
+
+
+def test_downforce_optimum_moves_with_the_circuit(f1):
+    from lapsim.aero_opt import sweep
+    fast = sweep(f1, _straight_heavy(), n_levels=9, optimise_balance=False)
+    slow = sweep(f1, _twisty(), n_levels=9, optimise_balance=False)
+    assert fast.best_value < slow.best_value
+    # Downforce buys corner time; on long straights it costs time and top speed.
+    # (On short straights after slow corners it can even help, through traction.)
+    assert fast.levels[-1].t_corners < fast.levels[0].t_corners
+    assert fast.levels[-1].t_straights > fast.levels[0].t_straights
+    assert fast.levels[-1].v_max_kph < fast.levels[0].v_max_kph
+    assert slow.levels[-1].t_corners < slow.levels[0].t_corners
+    for res in (fast, slow):
+        for q in res.levels:
+            assert q.t_corners + q.t_straights == pytest.approx(q.lap_time, rel=1e-9)
+
+
+def test_balance_sweep_never_worse_than_level_optimum(f1):
+    from lapsim.aero_opt import sweep
+    res = sweep(f1, _twisty(), n_levels=7, n_balance=7)
+    assert res.best_balance.lap_time <= res.best_level.lap_time + 1e-9
+    assert len({round(p.balance_front, 3) for p in res.balance}) == 7
+
+
+def test_sweep_needs_a_polar(f1):
+    from lapsim.aero_opt import sweep
+    no_polar = dc.replace(f1, aero=dc.replace(f1.aero, polar_cda0_m2=None, polar_k=None))
+    with pytest.raises(ValueError):
+        sweep(no_polar, _twisty(), n_levels=5)
+
+
+def test_f2_wing_sweep(f2):
+    from lapsim.aero_opt import sweep
+    res = sweep(f2, _straight_heavy(), n_levels=5, optimise_balance=False)
+    assert res.kind == "wings"
+    assert res.levels[-1].cla_m2 > res.levels[0].cla_m2
+    assert res.levels[-1].cda_m2 > res.levels[0].cda_m2
+
+
+def test_app_downforce_tab():
+    pytest.importorskip("streamlit")
+    if not tum_csv_path("Silverstone").exists():
+        pytest.skip("Silverstone data not downloaded")
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=150).run()
+    next(b for b in at.button if b.label == "Find optimum downforce").click().run()
+    assert not at.exception
+    assert at.success and "Optimum level" in at.success[0].value

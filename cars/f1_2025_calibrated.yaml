@@ -21,6 +21,11 @@ aero:
   cla_m2: 8.3601
   cda_m2: 1.4394
   balance_front: 0.42
+  # Drag polar (M5): CdA = cda0 + k ClA^2. [est] Passes through the calibrated
+  # point (ClA 8.36, CdA 1.439) with a marginal efficiency dClA/dCdA of 4.
+  polar:
+    cda0_m2: 0.3944
+    k_per_m2: 0.014952
   air_density_kgm3: 1.2
   drs:
     cla_factor: 0.9

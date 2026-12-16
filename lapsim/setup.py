@@ -47,9 +47,9 @@ _ENV = [
                "Silverstone. Scales downforce and drag."),
 ]
 _AERO_CONSTANT = [
-    SetupParam("aero.cla_m2", "Aero", "Downforce ClA", "m²", 1.0, 11.0, 0.05,
-               "Lift coefficient x reference area (downforce level). Drag does not follow "
-               "automatically yet (drag polar comes in M5): change CdA as well."),
+    SetupParam("aero.cla_m2", "Aero", "Downforce ClA", "m²", 1.0, 14.0, 0.05,
+               "Lift coefficient x reference area (downforce level). With a drag polar in the "
+               "car file, drag follows: CdA = CdA0 + k ClA²."),
     SetupParam("aero.cda_m2", "Aero", "Drag CdA", "m²", 0.5, 2.0, 0.01,
                "Drag coefficient x reference area."),
     SetupParam("aero.balance_front", "Aero", "Aero balance (front)", "%", 0.30, 0.55, 0.005,
@@ -108,10 +108,12 @@ SETUP_PARAMS: list[SetupParam] = (_MASS + _ENV + _AERO_CONSTANT + _AERO_MAP + _D
 
 def setup_params(car: Car) -> list[SetupParam]:
     """Parameters that make sense for this car: garage setup (wings, ride
-    heights, springs) in aero map mode, ClA/CdA/balance in constant mode."""
+    heights, springs) in aero map mode, ClA/CdA/balance in constant mode.
+    With a drag polar, CdA follows ClA and is not a separate control."""
     if car.aero.model == "map":
         return _MASS + _ENV + _AERO_MAP + _DRS + _SUSPENSION + _SPRINGS + _TYRE + _PU
-    return _MASS + _ENV + _AERO_CONSTANT + _DRS + _SUSPENSION + _TYRE + _PU
+    aero = [p for p in _AERO_CONSTANT if not (car.aero.has_polar and p.path == "aero.cda_m2")]
+    return _MASS + _ENV + aero + _DRS + _SUSPENSION + _TYRE + _PU
 
 
 def _get(obj: Any, path: str) -> Any:
@@ -172,7 +174,8 @@ def car_to_dict(car: Car) -> dict:
             "front_wing_deg": r(a.front_wing_deg, 2), "rear_wing_deg": r(a.rear_wing_deg, 2),
         } if a.model == "map" else {
             "cla_m2": r(a.cla_m2), "cda_m2": r(a.cda_m2), "balance_front": r(a.balance_front),
-        }) | {
+        }) | ({"polar": {"cda0_m2": r(a.polar_cda0_m2), "k_per_m2": r(a.polar_k, 6)}}
+              if a.has_polar else {}) | {
             "air_density_kgm3": r(a.air_density_kgm3),
             "drs": {"cla_factor": r(a.drs.cla_factor), "cda_factor": r(a.drs.cda_factor)},
         },
