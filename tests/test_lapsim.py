@@ -680,3 +680,36 @@ def test_app_downforce_tab():
     next(b for b in at.button if b.label == "Find optimum downforce").click().run()
     assert not at.exception
     assert at.success and "Optimum level" in at.success[0].value
+
+
+# ------------------------------------------------------ M5: polar from real data
+
+def test_with_polar_passes_through_the_reference(f1):
+    from lapsim.polar import with_polar
+    car = with_polar(f1, 0.01, cla_ref=8.0, cda_ref=1.4)
+    assert car.aero.polar_cda0_m2 == pytest.approx(1.4 - 0.01 * 64)
+    from lapsim.setup import apply_setup
+    assert apply_setup(car, {"aero.cla_m2": 8.0}).aero.cda_m2 == pytest.approx(1.4)
+
+
+def test_score_slope_rank_and_centring():
+    from lapsim.polar import score_slope
+    team = {"a": 1.3, "b": 1.5, "c": 1.9}
+    model = {"a": 1.6, "b": 1.8, "c": 2.2}  # same ranking, offset by +0.3
+    s = score_slope(0.01, 8.0, {k: 0 for k in team}, model, team, {k: False for k in team})
+    assert s.spearman == pytest.approx(1.0)
+    assert s.centred_rmse == pytest.approx(0.0, abs=1e-12)
+
+
+def test_session_aero_fit_recovers_drag_and_downforce(f1):
+    from lapsim.calibration import fit_session_aero, without_polar
+    kappa = np.r_[np.full(80, 1 / 18.0), np.zeros(700), np.full(250, 1 / 110.0), np.zeros(600),
+                  np.full(120, -1 / 45.0), np.zeros(400)]
+    track = from_curvature(kappa, 2.0)
+    truth = without_polar(f1)
+    truth = dc.replace(truth, aero=dc.replace(truth.aero, cla_m2=6.2, cda_m2=1.55))
+    from lapsim.car import finalize_car
+    ref = _fake_reference(finalize_car(truth), track)
+    r = fit_session_aero(f1, ref, "synthetic")
+    assert r.cda_m2 == pytest.approx(1.55, rel=0.03)
+    assert r.cla_m2 == pytest.approx(6.2, rel=0.05)

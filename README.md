@@ -26,7 +26,7 @@ uncertainty, not as exact values.
 | M3 | F1 calibration against FastF1 laps (4 circuits, leave-one-out validation) | **done** |
 | M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | **done** |
 | Tracks | Lines rebuilt from FastF1 positions (all 24 circuits of 2025), official corner labels, real elevation | **done** |
-| M5 | Drag polar, downforce sweep and aero balance per circuit, race criteria (top speed, tyre energy) | **done** (polar estimated; fitting it to real data is next) |
+| M5 | Drag polar fitted to the 2025 season, downforce sweep and aero balance per circuit, race criteria (top speed, tyre energy) | **done** |
 | M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
 | M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
 | Later | Pitch under braking/acceleration in the aero map, transient bicycle / four-wheel model, optimal-control lap | |
@@ -36,7 +36,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 49 tests
+py -3.12 -m pytest                                   # 52 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -98,6 +98,7 @@ the full profile as CSV in `outputs/`.
 py -3.12 scripts/export_reference.py --season 2025   # FastF1 -> data/reference/ (top-3 laps per qualifying)
 py -3.12 scripts/build_tracks.py                     # lines, official corners, elevation -> data/tracks_f1/
 py -3.12 scripts/calibrate.py                        # fit + leave-one-out -> cars/f1_2025_calibrated.yaml
+py -3.12 scripts/fit_polar.py --write                # drag polar from the teams' 2025 choices (10-20 min)
 py -3.12 scripts/validate_fastf1.py --reference-dir data/reference/2025_08_Monaco_Q --car cars/f1_2025_calibrated.yaml
 ```
 
@@ -347,13 +348,26 @@ Competizione) is a possible next step.
 ## Optimum downforce and aero balance (M5)
 
 **The polar.** For a constant-aero car, more downforce must cost drag, or the
-answer is always "maximum". The car file now has a drag polar,
+answer is always "maximum". The car file has a drag polar,
 `CdA = CdA0 + k·ClA²`; `cda_m2` follows `cla_m2`, and the app hides the CdA
 control. For the calibrated F1 the polar passes through the calibrated point
-(ClA 8.36, CdA 1.44) with a marginal efficiency `dClA/dCdA = 4`. That slope is
-an **estimate** (tagged `[est]`), and the optimum of each circuit depends on it.
-Fitting the polar to the downforce the teams actually ran at each 2025 circuit
-is the next step.
+(ClA 8.36, CdA 1.44) and its slope is **fitted to the 2025 season**
+(`scripts/fit_polar.py`, `lapsim/polar.py`, full report in
+[docs/polar_report.md](docs/polar_report.md)).
+
+1. **Per circuit,** with grip and power fixed at the calibrated values, ClA and CdA are fitted to each of the 23 dry qualifying sessions.
+   - **CdA** comes out clean, and its ranking matches the wing levels teams are known to run: Baku 1.31, Monza and Spa 1.39 at the bottom; Mexico, Singapore, Budapest and Monaco 1.84–1.89 at the top.
+   - **ClA** does not, because it also absorbs surface grip and track-geometry errors (Monaco comes out *low*). The (ClA, CdA) pairs are uncorrelated, so a direct polar fit is meaningless.
+2. **Revealed preference.** Teams pick the fastest wing for each circuit, so their drag levels carry the missing information. For each candidate slope, the downforce sweep finds the model's optimum at every circuit, with that session's air density, DRS zones and elevation. The slope whose optima rank the circuits most like the teams' drag is kept, among physical polars (CdA0 ≥ 0.5 m²): **k = 0.010**, CdA0 = 0.74 m², a marginal efficiency of 6 at the calibrated point.
+
+**Result.** The model's optimum drag ranks the 23 circuits like the teams'
+drag with **Spearman ρ = 0.71 (p = 0.0002)**.
+
+- **Mexico** comes out near the top of both rankings: with 0.91 kg/m³, both the model and the teams add wing.
+- **Baku** is the clear outlier: the teams ran the lowest drag of the year there, and the model ranks it 11th. Teams set Baku up for straight-line speed in the race and for the slipstream, which a qualifying lap time does not reward.
+- **Limits of the fit.** The slope is only loosely determined: ρ stays around 0.7 for slopes from 0.008 to 0.055.
+
+![Polar validation](docs/img/polar_validation.png)
 
 **Sweep.** `lapsim/aero_opt.py` re-simulates the lap at 13 levels between 0.6×
 and 1.4× the car's ClA, re-optimising the ERS each time since top speed
@@ -367,42 +381,10 @@ together and the map gives downforce, drag and balance; no polar is needed.
 **Balance.** At the optimum level the front share of downforce is swept from 36
 to 50 % (map cars: the front wing angle).
 
-The calibrated F1 across the 2025 calendar (dry circuits):
-
-| Circuit | Optimum ClA | vs calibrated (8.36) | Top speed at optimum | Best balance | Gain vs calibrated setup |
-|---|---|---|---|---|---|
-| Monza | 6.71 | -20 % | 338 km/h | 41.2 % front | 1.01 s |
-| Spa | 7.59 | -9 % | 315 km/h | 41.2 % front | 0.44 s |
-| Miami | 8.04 | -4 % | 325 km/h | 39.5 % front | 0.13 s |
-| Melbourne | 8.14 | -3 % | 307 km/h | 39.5 % front | 0.11 s |
-| Jeddah | 8.14 | -3 % | 306 km/h | 41.2 % front | 0.06 s |
-| Suzuka | 8.22 | -2 % | 310 km/h | 39.5 % front | 0.16 s |
-| Silverstone | 8.28 | -1 % | 307 km/h | 39.5 % front | 0.30 s |
-| Spielberg | 8.55 | +2 % | 309 km/h | 41.2 % front | 0.08 s |
-| Imola | 8.61 | +3 % | 307 km/h | 41.2 % front | 0.04 s |
-| Montreal | 8.91 | +7 % | 301 km/h | 39.5 % front | 0.15 s |
-| SaoPaulo | 8.92 | +7 % | 312 km/h | 39.5 % front | 0.13 s |
-| MexicoCity | 9.37 | +12 % | 304 km/h | 39.5 % front | 0.28 s |
-| Sakhir | 9.43 | +13 % | 289 km/h | 39.5 % front | 0.38 s |
-| YasMarina | 9.52 | +14 % | 291 km/h | 39.5 % front | 0.34 s |
-| Baku | 9.55 | +14 % | 289 km/h | 37.8 % front | 0.26 s |
-| Austin | 9.60 | +15 % | 289 km/h | 39.5 % front | 0.60 s |
-| Shanghai | 9.85 | +18 % | 288 km/h | 39.5 % front | 0.50 s |
-| Lusail | 9.87 | +18 % | 280 km/h | 39.5 % front | 0.97 s |
-| Catalunya | 9.88 | +18 % | 289 km/h | 39.5 % front | 0.56 s |
-| Zandvoort | 10.25 | +23 % | 291 km/h | 39.5 % front | 0.80 s |
-| Singapore | 10.83 | +30 % | 273 km/h | 39.5 % front | 1.45 s |
-| Budapest | 11.02 | +32 % | 271 km/h | 39.5 % front | 1.79 s |
-| Monaco | 11.70 (max) | +40 % | 272 km/h | 39.5 % front | 2.33 s |
-
-The ranking is what a race engineer would expect: Monza and Spa at the low end;
-Monaco, Budapest and Singapore at the top (Monaco wants more than the range
-offers). The balance moves rearward (38–40 %) on most circuits, because the car
-is often rear-limited. Two cases look off. Baku comes out at medium-high
-downforce, while teams run it low because of the 2 km straight; the model has no
-slipstream or race criteria in the lap time. Imola and Jeddah barely move from
-the calibrated level. With the polar fitted to real data, comparing these
-optima with what teams actually ran becomes the validation.
+The per-circuit optima of the calibrated F1 with the fitted polar, compared
+with what the teams ran, are tabulated in
+[docs/polar_report.md](docs/polar_report.md). The balance moves rearward
+(38–41 % front) on most circuits, because the car is often rear-limited.
 
 ![Downforce tab](docs/img/app_downforce.png)
 
@@ -450,7 +432,7 @@ are less certain than the F1 ones.
 - Roll-stiffness distribution is a single number (LLTD). Roll centres, anti-roll geometry and camber are lumped into it. There is no shift time.
 - The aero map ignores pitch, roll and yaw: ride heights come from downforce only, not from braking dive or cornering roll.
 - F1 ERS is applied at full power whenever it helps. The deployed energy is reported against the 4 MJ energy-store limit; MGU-H → MGU-K energy, which is unlimited, is not modelled.
-- The drag polar of the F1 is an estimate (marginal efficiency 4 at the calibrated point); the optimum downforce of each circuit depends on it. The gearing is not re-optimised with the downforce level.
+- The drag polar's slope is fitted from the teams' choices but only loosely determined (rank correlation ~0.7 over a wide range of slopes); per-circuit downforce cannot be separated from surface grip with lap data alone. The gearing is not re-optimised with the downforce level.
 - Tyre energy is a sliding-energy proxy: wear also depends on temperature, compound and surface, and the slip curve parameters are estimates.
 - The calibration uses four qualifying sessions of one season. With more circuits (especially low-downforce ones such as Monza) ClA and grip would separate better.
 

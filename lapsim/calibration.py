@@ -208,3 +208,91 @@ def fit(car: Car, refs: list[ReferenceOnTrack], params: list[FitParam] = DEFAULT
     return FitResult(params=params, values=values, std=dict(zip(names, std)), correlation=corr,
                      cost=float(sol.cost), n_evals=int(sol.nfev), car=apply_params(car, values),
                      sessions=[r.session.label for r in refs])
+
+
+# ----------------------------------------------------------- drag polar (M5)
+
+@dataclass
+class SessionAero:
+    """Downforce and drag that best explain one session, with grip fixed."""
+    label: str
+    track: str
+    cla_m2: float
+    cda_m2: float
+    cla_std: float
+    cda_std: float
+    correlation: float
+    lap_time_real: float
+    lap_time_sim: float
+    v_max_real: float
+    v_max_sim: float
+    rmse_kph: float
+    shift_m: float
+
+
+def without_polar(car: Car) -> Car:
+    """Same car with ClA and CdA as independent parameters (for fitting them)."""
+    return finalize_car(dc.replace(car, aero=dc.replace(car.aero, polar_cda0_m2=None, polar_k=None)))
+
+
+def fit_session_aero(car: Car, ref: ReferenceOnTrack, track_name: str = "") -> SessionAero:
+    """Fit ClA and CdA to one session; grip, power and the curvature filter stay
+    as in ``car`` (the calibrated values). The result is the aero level the
+    teams ran there, as seen through this model."""
+    base = without_polar(car)
+    params = [ALL_PARAMS["cla_m2"], ALL_PARAMS["cda_m2"]]
+    res, aligned = fit_aligned(base, [ref], params,
+                               x0={"cla_m2": base.aero.cla_m2, "cda_m2": base.aero.cda_m2},
+                               rounds=2, max_nfev=40)
+    sc, lap = score(res.car, aligned[0])
+    return SessionAero(label=ref.session.label, track=track_name, cla_m2=res.values["cla_m2"],
+                       cda_m2=res.values["cda_m2"], cla_std=res.std["cla_m2"],
+                       cda_std=res.std["cda_m2"], correlation=float(res.correlation[0, 1]),
+                       lap_time_real=ref.lap_time_s, lap_time_sim=lap.lap_time,
+                       v_max_real=float(aligned[0].v_kph.max()), v_max_sim=float(lap.v_kph.max()),
+                       rmse_kph=sc.rmse_kph, shift_m=aligned[0].shift_m)
+
+
+@dataclass
+class PolarFit:
+    cda0_m2: float
+    k: float
+    cda0_std: float
+    k_std: float
+    r2: float
+    residuals: np.ndarray
+    outliers: list[str]
+
+    def cda(self, cla):
+        return self.cda0_m2 + self.k * np.asarray(cla) ** 2
+
+    def marginal_efficiency(self, cla: float) -> float:
+        """dClA/dCdA at a given downforce level."""
+        return 1.0 / (2 * self.k * cla)
+
+
+def fit_polar(points: list[SessionAero], outlier_sigma: float = 3.0) -> PolarFit:
+    """Robust weighted fit of CdA = CdA0 + k ClA^2 to per-session points.
+
+    Weights from each point's CdA uncertainty; soft-L1 loss so that a session
+    whose aero level is distorted by something else (low-grip street circuit,
+    wet patches) does not drag the polar."""
+    x = np.array([p.cla_m2 for p in points])
+    y = np.array([p.cda_m2 for p in points])
+    w = 1.0 / np.maximum(np.array([p.cda_std for p in points]), 0.01)
+
+    def resid(z):
+        return w * (z[0] + z[1] * x**2 - y)
+
+    sol = least_squares(resid, [0.5, 0.015], loss="soft_l1", f_scale=1.0)
+    j = sol.jac
+    dof = max(len(x) - 2, 1)
+    cov = np.linalg.pinv(j.T @ j) * (2 * sol.cost / dof)
+    std = np.sqrt(np.clip(np.diag(cov), 0, None))
+    pred = sol.x[0] + sol.x[1] * x**2
+    r = y - pred
+    r2 = 1 - np.sum(r**2) / np.sum((y - y.mean()) ** 2)
+    scale = 1.4826 * np.median(np.abs(r - np.median(r)))
+    outliers = [p.label for p, ri in zip(points, r) if abs(ri) > outlier_sigma * max(scale, 1e-6)]
+    return PolarFit(cda0_m2=float(sol.x[0]), k=float(sol.x[1]), cda0_std=float(std[0]),
+                    k_std=float(std[1]), r2=float(r2), residuals=r, outliers=outliers)

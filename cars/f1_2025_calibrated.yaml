@@ -21,11 +21,14 @@ aero:
   cla_m2: 8.3601
   cda_m2: 1.4394
   balance_front: 0.42
-  # Drag polar (M5): CdA = cda0 + k ClA^2. [est] Passes through the calibrated
-  # point (ClA 8.36, CdA 1.439) with a marginal efficiency dClA/dCdA of 4.
+  # Drag polar (M5): CdA = cda0 + k ClA^2, through the calibrated point
+  # (ClA 8.36, CdA 1.439). Slope fitted to the 2025 season by
+  # scripts/fit_polar.py: the slope whose downforce optima rank the circuits
+  # most like the drag levels the teams actually ran (Spearman 0.71), among
+  # physical polars (CdA0 >= 0.5 m^2). See docs/polar_report.md.
   polar:
-    cda0_m2: 0.3944
-    k_per_m2: 0.014952
+    cda0_m2: 0.7405
+    k_per_m2: 0.010000
   air_density_kgm3: 1.2
   drs:
     cla_factor: 0.9

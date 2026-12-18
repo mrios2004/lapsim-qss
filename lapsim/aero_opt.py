@@ -134,8 +134,10 @@ def evaluate(car: Car, track: Track, setup: dict, straight: np.ndarray, ers: boo
 LEVEL_RANGE = (0.6, 1.4)  # ClA sweep as a fraction of the car file's value
 
 
-def level_setups(car: Car, n: int = 13, lo: float = LEVEL_RANGE[0], hi: float = LEVEL_RANGE[1]):
+def level_setups(car: Car, n: int = 13, lo: float | None = None, hi: float | None = None):
     """(kind, unit, [(value, setup, label)]) for the downforce-level sweep."""
+    lo = LEVEL_RANGE[0] if lo is None else lo
+    hi = LEVEL_RANGE[1] if hi is None else hi
     a = car.aero
     if a.model == "map":
         fw, rw = a.map.front_wing, a.map.rear_wing
