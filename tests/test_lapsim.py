@@ -783,3 +783,13 @@ def test_aero_map_scale_and_f2_params(f2, tmp_path):
     path.write_text(car_to_yaml(c), encoding="utf-8")
     back = load_car(path)
     assert (back.aero.map_cz_scale, back.aero.map_cx_scale) == (1.2, 0.9)
+
+
+def test_speed_trap_parser_with_lists_side_by_side():
+    from lapsim.f2timing import parse_speed_trap
+    text = ("SPEED TRAP KM/H FINISH LINE KM/H INTERMEDIATE 1 KM/H\n"
+            "1 16 A. CORDEEL 287.1 5 O. GOETHE 224.7 21 C. SHIELDS 282.9\n"
+            "2 22 S. MEGUETOUNIF 286.4 22 S. MEGUETOUNIF 223.9 1 L. FORNAROLI 282.0\n"
+            "3 2 Z. O'SULLIVAN 285.9 9 S. MONTOYA 223.2\n"
+            "1 16 A. CORDEEL 287.1\n")  # the same page read again in halves
+    assert parse_speed_trap(text) == [287.1, 286.4, 285.9]

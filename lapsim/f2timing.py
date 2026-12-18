@@ -62,7 +62,7 @@ _ROW = re.compile(
     rf"(?<![\d.:])(\d{{1,2}})\s+(P\s+)?({_T})\s+({_V})\s+({_T})\s+({_V})\s+({_T})\s+({_V})\s+({_LAP})(?![\d.:])")
 _CLASS_ROW = re.compile(
     r"^\s*(\d{1,2})\s+(\d{1,2})\s+([A-Z][^\d]*?[A-Z]{2,}[^\d]*?)\s+(\d{1,2}:\d{2}\.\d{3})\b")
-_TRAP_ROW = re.compile(r"^\s*(\d{1,2})\s+(\d{1,2})\s+([A-Z]\.\s?[^\d]+?)\s+(\d{2,3}\.\d)\s*$")
+_TRAP_ROW = re.compile(r"(?<![\d.:])(\d{1,2})\s+(\d{1,2})\s+([A-Z]\.\s?[A-Z][A-Za-z'\- ]*?)\s+(\d{2,3}\.\d)(?![\d.])")
 
 
 def to_seconds(text: str) -> float:
@@ -119,23 +119,17 @@ def parse_classification(text: str) -> list[tuple[int, str, float]]:
 def parse_speed_trap(text: str) -> list[float]:
     """Speed-trap maxima (km/h) from a 'Maximum Speeds' PDF, fastest first.
 
-    The document lists the speed trap first; parsing stops at the next
-    heading so intermediate maxima are not mixed in."""
-    out, inside = [], False
-    for line in text.splitlines():
-        u = line.upper()
-        if "SPEED TRAP" in u:
-            inside = True
-            continue
-        if inside and re.search(r"\b(INTERMEDIATE|FINISH LINE|I1|I2|FL)\b", u) and not _TRAP_ROW.match(line):
-            if out:
-                break
-            continue
-        if inside:
-            m = _TRAP_ROW.match(line)
-            if m:
-                out.append(float(m.group(4)))
-    return sorted(out, reverse=True)
+    The page has four lists side by side (speed trap, finish line, I1, I2),
+    so a text line can hold an entry of each. Only the speed-trap list has a
+    rank before the car number ("1 16 A. CORDEEL 287.1"); the other lists
+    start with the car number. Entries are matched anywhere in a line, and
+    each rank is kept once, in reading order (the same page can be read whole
+    and in halves)."""
+    ranks: dict[int, float] = {}
+    for m in _TRAP_ROW.finditer(text):
+        rank, speed = int(m.group(1)), float(m.group(4))
+        ranks.setdefault(rank, speed)
+    return sorted(ranks.values(), reverse=True)
 
 
 # ---------------------------------------------------------------- targets

@@ -36,7 +36,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 56 tests
+py -3.12 -m pytest                                   # 57 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 

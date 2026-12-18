@@ -35,44 +35,81 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from lapsim.f2timing import (F2_EVENTS, F2_TIMING_DIR, build_target, parse_classification,  # noqa: E402
                              parse_sector_analysis, parse_speed_trap, save_target)
 
-HOSTS = ("https://www.fia.com/sites/default/files/", "https://api.fia.com/sites/default/files/")
-VERSIONS = ("v03", "v02", "v01")
+HOST = "https://www.fia.com/sites/default/files/"
+FALLBACK_HOST = "https://api.fia.com/sites/default/files/"  # only if www.fia.com can't be reached
+VERSIONS = ("v01", "v02", "v03")  # nearly all timing documents are v01: try it first
+PAUSE_S = 2.0  # between requests; fia.com answers 429 (too many requests) to fast bursts
+RETRY_WAITS_S = (60, 120, 300)  # after a 429, unless the server says how long to wait
+FORBIDDEN_WAIT_S = 20  # before retrying a 403 once
 # Monaco qualifying runs in two groups, each with its own documents.
 GROUPS = {"mon": [("qa", "groupa-"), ("qb", "groupb-")]}
 DOCS = {
     "sectors": ["qualifyingsessionsectoranalysis"],
     "speeds": ["qualifyingsessionmaximumspeeds"],
-    "classification": ["qualifyingsessionclassification", "qualifyingsessionprovisionalclassification"],
+    "classification": ["qualifyingsessionprovisionalclassification", "qualifyingsessionclassification"],
 }
 UA = {"User-Agent": "Mozilla/5.0 (lapsim-qss; F2 timing for lap simulation research)"}
 
 
-def download(names: list[str], dest: Path, pause_s: float = 0.3) -> Path | None:
-    """First URL that exists among hosts x versions x names; cached on disk."""
+class RateLimited(RuntimeError):
+    pass
+
+
+def _get(url: str) -> bytes | None:
+    """PDF bytes, None if the document doesn't exist. Waits and retries when the
+    server answers 429/503; raises RateLimited if it keeps refusing.
+
+    A missing document is normally a 404, but a throttled client can also get
+    403 for documents that do exist, so a 403 is retried once after a pause."""
+    tried_403 = False
+    attempt = 0
+    while True:
+        time.sleep(PAUSE_S)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+                data = r.read()
+            return data if data[:4] == b"%PDF" else None
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):
+                return None
+            if e.code == 403:
+                if tried_403:
+                    return None
+                tried_403 = True
+                time.sleep(FORBIDDEN_WAIT_S)
+                continue
+            if e.code not in (429, 503):
+                print(f"    {url}: HTTP {e.code}")
+                return None
+            if attempt == len(RETRY_WAITS_S):
+                raise RateLimited(url) from e
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            wait = int(retry_after) if retry_after and retry_after.isdigit() else RETRY_WAITS_S[attempt]
+            attempt += 1
+            print(f"    fia.com: too many requests (HTTP {e.code}), waiting {wait} s...", flush=True)
+            time.sleep(wait)
+
+
+def download(names: list[str], dest: Path) -> Path | None:
+    """First document that exists among names x versions; cached on disk, so
+    running the script again only fetches what is still missing."""
     if dest.exists() and dest.stat().st_size > 1000:
         return dest
     for name in names:
         for v in VERSIONS:
-            for host in HOSTS:
-                url = f"{host}{name}_{v}.pdf"
-                try:
-                    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
-                        data = r.read()
-                except urllib.error.HTTPError as e:
-                    if e.code in (403, 404):
-                        continue
-                    print(f"    {url}: HTTP {e.code}")
-                    continue
-                except Exception as e:  # network trouble: try the next host
-                    print(f"    {url}: {e}")
-                    continue
-                finally:
-                    time.sleep(pause_s)
-                if data[:4] != b"%PDF":
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                return dest
+            url = f"{HOST}{name}_{v}.pdf"
+            try:
+                data = _get(url)
+            except RateLimited:
+                raise
+            except Exception as e:  # www.fia.com unreachable: same path on the API host
+                print(f"    {url}: {e}")
+                data = _get(url.replace(HOST, FALLBACK_HOST))
+            if data is None:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            return dest
     return None
 
 
@@ -142,7 +179,9 @@ def main() -> None:
     p.add_argument("--tracks", nargs="*", default=None, help="only these tracks (e.g. Monza Spa)")
     p.add_argument("--no-weather", action="store_true", help="skip FastF1 weather (no air density)")
     p.add_argument("--n-best", type=int, default=3, help="laps averaged per session")
+    p.add_argument("--pause", type=float, default=PAUSE_S, help="seconds between requests to fia.com")
     args = p.parse_args()
+    globals()["PAUSE_S"] = args.pause
 
     try:
         import pdfplumber  # noqa: F401
@@ -155,7 +194,7 @@ def main() -> None:
         fastf1.Cache.enable_cache(str(cache))
         fastf1.set_log_level("ERROR")
 
-    done = []
+    done, stopped = [], None
     print(f"{'session':28s} {'laps':>4s} {'best':>9s} {'top avg':>9s}   I1    I2    FL    ST   rho   rain")
     for year in args.years:
         for rnd, code, track in F2_EVENTS.get(year, []):
@@ -163,7 +202,11 @@ def main() -> None:
                 continue
             label = f"{year} {track}"
             folder = F2_TIMING_DIR / "pdf" / f"{year}_{rnd:02d}_{code}"
-            texts = fetch_docs(year, rnd, code, folder)
+            try:
+                texts = fetch_docs(year, rnd, code, folder)
+            except RateLimited:
+                stopped = label
+                break
             if not texts["sectors"]:
                 print(f"{label:28s} sector analysis not found, skipped")
                 continue
@@ -189,6 +232,11 @@ def main() -> None:
             print(f"{label:28s} {len(laps):4d} {min(target.best_laps_s):9.3f} {target.lap_time_s:9.3f} "
                   + " ".join(f"{sp.get(k, float('nan')):5.1f}" for k in ("I1", "I2", "FL", "ST"))
                   + f" {target.air_density or float('nan'):5.3f} {'yes' if target.rain else '-'}")
+        if stopped:
+            break
+    if stopped:
+        print(f"\nfia.com keeps refusing requests (HTTP 429) at {stopped}. What is downloaded is kept:\n"
+              "wait 15-30 minutes and run the same command again; it continues where it stopped.")
     if not done:
         sys.exit("Nothing extracted.")
     archive = shutil.make_archive(str(ROOT / "data" / "f2_timing_export"), "zip",
