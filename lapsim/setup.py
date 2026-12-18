@@ -172,7 +172,9 @@ def car_to_dict(car: Car) -> dict:
         "aero": ({
             "model": "map", "map_file": a.map_file,
             "front_wing_deg": r(a.front_wing_deg, 2), "rear_wing_deg": r(a.rear_wing_deg, 2),
-        } if a.model == "map" else {
+        } | ({"map_scale": {"downforce": r(a.map_cz_scale), "drag": r(a.map_cx_scale)}}
+             if (a.map_cz_scale, a.map_cx_scale) != (1.0, 1.0) else {})
+          if a.model == "map" else {
             "cla_m2": r(a.cla_m2), "cda_m2": r(a.cda_m2), "balance_front": r(a.balance_front),
         }) | ({"polar": {"cda0_m2": r(a.polar_cda0_m2), "k_per_m2": r(a.polar_k, 6)}}
               if a.has_polar else {}) | {

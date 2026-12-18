@@ -1,0 +1,25 @@
+{
+  "year": 2024,
+  "round": 3,
+  "track": "Melbourne",
+  "sectors_s": [
+    30.836000000000002,
+    20.040000000000003,
+    38.09233333333333
+  ],
+  "lap_time_s": 88.96833333333333,
+  "speeds_kph": {
+    "I1": 251.4666666666667,
+    "I2": 288.7,
+    "FL": 269.2
+  },
+  "n_laps": 3,
+  "air_density": 1.2123205461941606,
+  "rain": false,
+  "best_laps_s": [
+    88.694,
+    89.038,
+    89.173
+  ],
+  "source": "FIA F2 timing: classification_q0.pdf, sectors_q0.pdf, speeds_q0.pdf"
+}

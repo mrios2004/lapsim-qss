@@ -713,3 +713,73 @@ def test_session_aero_fit_recovers_drag_and_downforce(f1):
     r = fit_session_aero(f1, ref, "synthetic")
     assert r.cda_m2 == pytest.approx(1.55, rel=0.03)
     assert r.cla_m2 == pytest.approx(6.2, rel=0.05)
+
+
+# ------------------------------------------------------ M6: F2 timing data
+
+SECTOR_TEXT = """Qualifying Session Sector Analysis
+LAP TIME KM/H TIME KM/H TIME KM/H TIME LAP TIME KM/H TIME KM/H TIME KM/H TIME
+1 225.4 52.296 216.9 29.688 217.3 15:02:41 11 40.975 211.1 51.083 213.7 36.114 223.9 2:08.172
+13 31.243 288.6 41.358 232.2 27.400 221.3 1:40.001 12 31.300 285.0 41.254 232.2 27.625 220.0 1:40.179
+14 31.000 290.0 41.000 233.0 27.000 222.0 1:39.500
+15 P 23.820 181.9 47.935 138.0 43.205 1:54.960
+2 69.394 179.6 27.033 222.2 51.176 219.5 2:27.603
+13 31.243 288.6 41.358 232.2 27.400 221.3 1:40.001
+"""
+
+
+def test_sector_analysis_parser():
+    from lapsim.f2timing import parse_sector_analysis
+    laps = parse_sector_analysis(SECTOR_TEXT)
+    times = sorted(lp.lap_time_s for lp in laps)
+    # out lap, pit lap and the row whose sectors don't add up (14) are dropped;
+    # the row read twice counts once
+    assert times == pytest.approx([100.001, 100.179, 128.172, 147.603])
+    best = min(laps, key=lambda lp: lp.lap_time_s)
+    assert best.sectors_s == pytest.approx((31.243, 41.358, 27.4))
+    assert best.speeds_kph == pytest.approx((288.6, 232.2, 221.3))
+
+
+def test_classification_drops_deleted_laps_and_trap_median():
+    from lapsim.f2timing import build_target, parse_classification, parse_sector_analysis, parse_speed_trap
+    cls = parse_classification("NO DRIVER NAT TEAM TIME LAPS\n"
+                               "1 5 Zane MALONEY Rodin Motorsport 1:40.179 12 100.000 15:44:05\n"
+                               "2 4 Andrea Kimi ANTONELLI PREMA Racing 2:08.172 13 1.2 15:40:00\n")
+    assert [c[2] for c in cls] == pytest.approx([100.179, 128.172])
+    trap = parse_speed_trap("SPEED TRAP KM/H\n1 5 Z. MALONEY 296.7\n2 9 K. MAINI 295.0\n"
+                            "3 14 E. FITTIPALDI 294.9\nINTERMEDIATE 1 KM/H\n1 5 Z. MALONEY 250.0\n")
+    assert trap == [296.7, 295.0, 294.9]
+    t = build_target(2024, 12, "Silverstone", parse_sector_analysis(SECTOR_TEXT), cls, trap, n_best=1)
+    assert t.lap_time_s == pytest.approx(100.179)  # 1:40.001 is not classified (deleted)
+    assert t.speeds_kph["ST"] == pytest.approx(295.0)
+
+
+def test_sim_sectors_add_up_and_points_read_the_speed(f1):
+    from lapsim.f2timing import TimingPoints, timing_from_result
+    track = _corner_then_straight()
+    res = simulate_lap(f1, track)
+    L = track.length
+    pts = TimingPoints(finish_m=0.8 * L, sector1_m=0.1 * L, sector2_m=0.5 * L,
+                       speed_m={"I1": 0.3 * L, "FL": 0.8 * L}, match_rms_kph={})
+    sim = timing_from_result(res, pts)
+    assert sum(sim.sectors_s) == pytest.approx(res.lap_time, rel=1e-6)
+    i = int(np.argmin(np.abs(res.s - 0.3 * L)))
+    assert sim.speeds_kph["I1"] == pytest.approx(res.v_kph[i], abs=2.0)
+
+
+def test_aero_map_scale_and_f2_params(f2, tmp_path):
+    from lapsim.f2timing import apply_f2_params
+    from lapsim.setup import car_to_yaml
+    c = apply_f2_params(f2, {"downforce_scale": 1.2, "drag_scale": 0.9, "mu_y": 1.9})
+    assert c.aero.ramp.czt[0] == pytest.approx(1.2 * f2.aero.ramp.czt[0], rel=1e-6)  # static: same heights
+    assert c.aero.ramp.cx[0] == pytest.approx(0.9 * f2.aero.ramp.cx[0], rel=1e-6)
+    assert c.aero.ramp.czt[-1] > 1.2 * f2.aero.ramp.czt[-1] * 0.99  # more downforce, lower, ground effect
+    assert c.tyre.mu_y == 1.9
+    path = tmp_path / "cars" / "f2_scaled.yaml"
+    path.parent.mkdir()
+    (path.parent / "aero_maps").mkdir()
+    import shutil
+    shutil.copy(ROOT / "cars" / f2.aero.map_file, path.parent / f2.aero.map_file)
+    path.write_text(car_to_yaml(c), encoding="utf-8")
+    back = load_car(path)
+    assert (back.aero.map_cz_scale, back.aero.map_cx_scale) == (1.2, 0.9)

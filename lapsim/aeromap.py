@@ -176,9 +176,12 @@ def compute_ramp(aero_map: AeroMap, *, frh0_mm: float, rrh0_mm: float,
                  wheel_rate_front_n_mm: float, wheel_rate_rear_n_mm: float,
                  tyre_rate_n_mm: float, front_wing_deg: float | None,
                  rear_wing_deg: float | None, air_density: float,
-                 v_max: float = 120.0, dv: float = 1.0, tol_mm: float = 0.005,
+                 cz_scale: float = 1.0, cx_scale: float = 1.0, v_max: float = 120.0, dv: float = 1.0, tol_mm: float = 0.005,
                  max_iter: int = 200, relaxation: float = 0.7) -> AeroRamp:
-    """Fixed-point ride-height iteration at every speed of a uniform grid."""
+    """Fixed-point ride-height iteration at every speed of a uniform grid.
+
+    cz_scale and cx_scale multiply the map's downforce and drag coefficients
+    (the ride heights respond to the scaled downforce)."""
     v_grid = np.arange(0.0, v_max + dv, dv)
     # Axle compliance [mm/N]: two springs (wheel rates) and two tyres in series.
     c_f = 1.0 / (2 * wheel_rate_front_n_mm) + 1.0 / (2 * tyre_rate_n_mm)
@@ -191,6 +194,7 @@ def compute_ramp(aero_map: AeroMap, *, frh0_mm: float, rrh0_mm: float,
         q = 0.5 * air_density * v * v
         for k in range(1, max_iter + 1):
             czf, czr, cx, ins = aero_map.coeffs(frh, rrh, front_wing_deg, rear_wing_deg)
+            czf, czr = czf * cz_scale, czr * cz_scale
             frh_new = max(frh0_mm - q * czf[0] * c_f, 0.0)  # 0 mm = on the ground
             rrh_new = max(rrh0_mm - q * czr[0] * c_r, 0.0)
             change = max(abs(frh_new - frh), abs(rrh_new - rrh))
@@ -199,6 +203,7 @@ def compute_ramp(aero_map: AeroMap, *, frh0_mm: float, rrh0_mm: float,
             if change < tol_mm:
                 break
         czf, czr, cx, ins = aero_map.coeffs(frh, rrh, front_wing_deg, rear_wing_deg)
+        czf, czr, cx = czf * cz_scale, czr * cz_scale, cx * cx_scale
         out["frh"][i], out["rrh"][i] = frh, rrh
         out["czf"][i], out["czr"][i], out["cx"][i] = czf[0], czr[0], cx[0]
         inside[i], iters[i] = bool(ins[0]), k

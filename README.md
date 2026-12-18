@@ -27,7 +27,7 @@ uncertainty, not as exact values.
 | M4 | Tyre-energy proxy (sliding power via an inverse simplified Magic Formula) and corner ranking: energy saved per tenth lost | **done** |
 | Tracks | Lines rebuilt from FastF1 positions (all 24 circuits of 2025), official corner labels, real elevation | **done** |
 | M5 | Drag polar fitted to the 2025 season, downforce sweep and aero balance per circuit, race criteria (top speed, tyre energy) | **done** |
-| M6 | F2 calibration from lap times, sectors and speed traps (no public telemetry) | |
+| M6 | F2 calibration from FIA timing: sector times and speed traps (no public telemetry) | in progress: pipeline and tests done, fit pending the 2024–2025 data |
 | M7 | ERS deployment within the per-lap energy limit (greedy on dt/dE) | partly: cut-off speed strategy |
 | Later | Pitch under braking/acceleration in the aero map, transient bicycle / four-wheel model, optimal-control lap | |
 
@@ -36,7 +36,7 @@ uncertainty, not as exact values.
 ```bash
 py -3.12 -m pip install -r requirements.txt
 py -3.12 scripts/fetch_tracks.py                     # downloads the TUM track database to data/tum/
-py -3.12 -m pytest                                   # 52 tests
+py -3.12 -m pytest                                   # 56 tests
 py -3.12 -m streamlit run app.py                     # interactive setup tool in the browser
 ```
 
@@ -99,11 +99,13 @@ py -3.12 scripts/export_reference.py --season 2025   # FastF1 -> data/reference/
 py -3.12 scripts/build_tracks.py                     # lines, official corners, elevation -> data/tracks_f1/
 py -3.12 scripts/calibrate.py                        # fit + leave-one-out -> cars/f1_2025_calibrated.yaml
 py -3.12 scripts/fit_polar.py --write                # drag polar from the teams' 2025 choices (10-20 min)
+py -3.12 scripts/fetch_f2_timing.py                  # FIA F2 timing PDFs -> data/f2_timing/ (2024, 2025)
+py -3.12 scripts/calibrate_f2.py                     # F2 fit on 2025, check on 2024 -> cars/f2_2024_calibrated.yaml
 py -3.12 scripts/validate_fastf1.py --reference-dir data/reference/2025_08_Monaco_Q --car cars/f1_2025_calibrated.yaml
 ```
 
-The first two commands need internet access for FastF1 on their first run.
-The exported data stay local: `data/reference/` is ignored by git.
+The first two commands and `fetch_f2_timing.py` need internet access. The
+exported data stay local: `data/reference/` and `data/f2_timing/` are ignored by git.
 
 `export_reference.py` saves the fastest lap of the top three qualifiers in
 each session: telemetry, X/Y/Z positions, sectors, speed traps and weather.
@@ -387,6 +389,33 @@ with what the teams ran, are tabulated in
 (38–41 % front) on most circuits, because the car is often rear-limited.
 
 ![Downforce tab](docs/img/app_downforce.png)
+
+## F2 from FIA timing (M6)
+
+F2 has no public telemetry, but the FIA publishes the timing documents of
+every F2 session. For qualifying, the *Sector Analysis* gives every lap of
+every driver: S1, I1 speed, S2, I2 speed, S3, finish-line speed and lap time.
+The *Maximum Speeds* document gives the speed trap.
+
+1. **Data** (`scripts/fetch_f2_timing.py`, `lapsim/f2timing.py`).
+   - The script downloads the qualifying documents of 2024 and 2025 and reads the tables with pdfplumber.
+   - A row only counts if S1 + S2 + S3 equals the lap time. This drops out laps, pit laps and misread rows without knowing which driver a row belongs to.
+   - Laps deleted for track limits are dropped by checking them against the classification.
+   - The target for each session is the average of the three fastest counted laps. The speed trap is the median of the ten best maxima, which damps the effect of a tow.
+   - Air density comes from the F1 sessions held the same day (FastF1 weather).
+2. **Where the timing loops are.** F2 uses the same loops as F1. They are located from the F1 laps of `data/reference`:
+   - **Sector ends:** where each F1 lap is at its own sector times.
+   - **I1, I2, FL and ST:** where the F1 speeds match the speeds FastF1 reports there, to within 1–4 km/h RMS.
+3. **Fit** (`scripts/calibrate_f2.py`).
+   - **Fitted:** a scale on the aero map's downforce and drag (`aero.map_scale`), plus longitudinal and lateral grip. The map's shape and the ride-height model stay.
+   - **Fixed:** power, at the published 620 hp.
+   - **Residuals:** sector-time errors and point-speed errors, both in %.
+   - **Track correction (default):** the calibrated F1 car's own errors on the same sectors and points are subtracted from the F2 errors. Line and surface errors affect both cars alike, so the fit compares the F2 car with the F1 car instead of the track model with reality.
+   - **Check:** the fit uses the 2025 sessions, and 2024 is kept back as a check.
+
+On synthetic targets (a known car plus timing noise), the fit recovers the
+downforce and drag scales and both grip values to within 1–2 σ. The
+results on the real data will go here.
 
 ## Current numbers (uncalibrated parameters)
 

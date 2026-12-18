@@ -62,6 +62,10 @@ class Aero:
     # cda_m2 is derived from cla_m2, so changing the downforce level costs drag.
     polar_cda0_m2: float | None = None
     polar_k: float | None = None
+    # Map model: overall scale of the map's downforce (CzF, CzR) and drag (Cx),
+    # e.g. to calibrate a generic map against lap and sector times (M6).
+    map_cz_scale: float = 1.0
+    map_cx_scale: float = 1.0
 
     @property
     def has_polar(self) -> bool:
@@ -184,6 +188,8 @@ def load_car(path: str | Path) -> Car:
         rear_wing_deg=_opt_float(a.get("rear_wing_deg")),
         polar_cda0_m2=_opt_float((a.get("polar") or {}).get("cda0_m2")),
         polar_k=_opt_float((a.get("polar") or {}).get("k_per_m2")),
+        map_cz_scale=float((a.get("map_scale") or {}).get("downforce", 1.0)),
+        map_cx_scale=float((a.get("map_scale") or {}).get("drag", 1.0)),
     )
 
     s = raw.get("suspension") or {}
@@ -256,7 +262,8 @@ def finalize_car(car: Car) -> Car:
         car.aero.map, frh0_mm=s.ride_height_front_mm, rrh0_mm=s.ride_height_rear_mm,
         wheel_rate_front_n_mm=s.wheel_rate_front_n_mm, wheel_rate_rear_n_mm=s.wheel_rate_rear_n_mm,
         tyre_rate_n_mm=s.tyre_rate_n_mm, front_wing_deg=car.aero.front_wing_deg,
-        rear_wing_deg=car.aero.rear_wing_deg, air_density=car.aero.air_density_kgm3)
+        rear_wing_deg=car.aero.rear_wing_deg, air_density=car.aero.air_density_kgm3,
+        cz_scale=car.aero.map_cz_scale, cx_scale=car.aero.map_cx_scale)
     czt0 = ramp.czf[0] + ramp.czr[0]
     aero = replace(car.aero, ramp=ramp, cla_m2=float(czt0), cda_m2=float(ramp.cx[0]),
                    balance_front=float(ramp.czf[0] / czt0))
@@ -273,6 +280,7 @@ def _validate(car: Car) -> None:
         "mass.cg_height_m > 0": car.mass.cg_height_m > 0,
         "suspension.lltd_front in [0, 1]": 0 <= car.suspension.lltd_front <= 1,
         "tyre slip peaks > 0": car.tyre.peak_slip_angle_deg > 0 and car.tyre.peak_slip_ratio > 0,
+        "aero map scales > 0": car.aero.map_cz_scale > 0 and car.aero.map_cx_scale > 0,
         "tyre shape factors in (1, 2)": 1 < car.tyre.shape_y < 2 and 1 < car.tyre.shape_x < 2,
         "wheel/tyre rates > 0": all(
             v is None or v > 0 for v in (car.suspension.wheel_rate_front_n_mm,

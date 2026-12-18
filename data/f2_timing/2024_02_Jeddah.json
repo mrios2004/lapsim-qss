@@ -1,0 +1,25 @@
+{
+  "year": 2024,
+  "round": 2,
+  "track": "Jeddah",
+  "sectors_s": [
+    37.361,
+    32.396,
+    32.52133333333334
+  ],
+  "lap_time_s": 102.27833333333334,
+  "speeds_kph": {
+    "I1": 252.13333333333333,
+    "I2": 291.9666666666667,
+    "FL": 265.46666666666664
+  },
+  "n_laps": 3,
+  "air_density": 1.1709416217878696,
+  "rain": false,
+  "best_laps_s": [
+    102.217,
+    102.24199999999999,
+    102.376
+  ],
+  "source": "FIA F2 timing: classification_q0.pdf, sectors_q0.pdf, speeds_q0.pdf"
+}
